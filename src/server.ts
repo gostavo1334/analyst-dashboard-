@@ -73,15 +73,26 @@ if (fs.existsSync(config.reactDistDir)) {
   });
 }
 
-// Bootstrap initial Bearer token from Railway env var on first deploy (if store is empty)
-if (config.initialBearerToken && tokenStore.list().length === 0) {
-  const seeded = tokenStore.create({
-    name: 'Metfone Express TMS (Initial Env)',
-    upstreamUrl: config.upstreamExportUrl,
-    token: config.initialBearerToken,
-    isDefault: true,
-  });
-  console.log(`[bootstrap] Encrypted & stored initial Bearer token (${seeded.record.id}).`);
+// Sync INITIAL_BEARER_TOKEN from Railway env var into encrypted store on boot
+if (config.initialBearerToken) {
+  const existing = tokenStore.list();
+  if (existing.length === 0) {
+    const seeded = tokenStore.create({
+      name: 'Metfone Express TMS',
+      upstreamUrl: config.upstreamExportUrl,
+      token: config.initialBearerToken,
+      isDefault: true,
+    });
+    console.log(`[bootstrap] Encrypted & stored initial Bearer token (${seeded.record.id}, ${seeded.record.tokenPreview}).`);
+  } else {
+    const def = existing.find((t) => t.isDefault) || existing[0];
+    const updated = tokenStore.rotate(def.id, {
+      token: config.initialBearerToken,
+      upstreamUrl: config.upstreamExportUrl,
+      isDefault: true,
+    });
+    console.log(`[bootstrap] Synced Bearer token from INITIAL_BEARER_TOKEN (${updated?.record.id}, ${updated?.record.tokenPreview}).`);
+  }
 }
 
 // Startup retention sweep + hourly cleanup

@@ -44,7 +44,13 @@ function toPublic(rec: BearerTokenRecord): BearerTokenPublic {
 }
 
 function stripBearerPrefix(raw: string): string {
-  return raw.trim().replace(/^Bearer\s+/i, '').trim();
+  return raw
+    .trim()
+    .replace(/^['"]+|['"]+$/g, '')
+    .trim()
+    .replace(/^Bearer\s+/i, '')
+    .replace(/\s+/g, '')
+    .trim();
 }
 
 function extractJwtExpiry(token: string): string | undefined {
