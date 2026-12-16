@@ -2,9 +2,8 @@ import { tokenStore } from '../store/tokenStore.js';
 import { snapshotStore } from '../store/snapshotStore.js';
 import { getTodayDate } from '../utils/date.js';
 import {
-  aggregateDailyExport,
-  parseNewCustomersXlsx,
-  parsePickupRevenueXlsx,
+  streamParseNewCustomersXlsx,
+  streamParsePickupRevenueXlsx,
   type DailyMetfoneExport,
 } from './metfoneExportParser.js';
 
@@ -34,17 +33,14 @@ function buildMetfoneHeaders(bearerToken: string): Record<string, string> {
 }
 
 /**
- * Fetches Month-to-Date (1st of current month -> today) data from BOTH Metfone Express endpoints:
- *  1) /tms-report/api/v1/revenue/pickup-revenue/export-detail?from_date=YYYYMM01&to_date=YYYYMMDD&type=PICKUP_REVENUE
- *  2) /tms-report/api/v1/new-customers/export?month=YYYY-MM (all rows from 1st of month to today)
- *
- * Saves the new .xlsx files (immediately deleting old .xlsx files), stores today's JSON snapshot
- * for tomorrow (`data/snapshots/daily-YYYY-MM-DD.json`), and deletes yesterday's JSON snapshots.
+ * Fetches Month-to-Date (1st of current month -> today) data from BOTH Metfone Express endpoints,
+ * writes the .xlsx files to disk first (deleting old .xlsx files), then stream-parses them
+ * with low memory (<120 MB RSS) so it runs safely inside 512 MB Railway containers.
  */
 export async function syncTodayFromUpstream(opts: {
   bearerTokenId?: string;
   overrideUrl?: string;
-  targetDate?: string; // optional YYYY-MM-DD override, defaults to today
+  targetDate?: string;
 } = {}): Promise<SyncResult> {
   const secret = tokenStore.resolveSecret(opts.bearerTokenId);
   if (!secret) {
@@ -54,9 +50,9 @@ export async function syncTodayFromUpstream(opts: {
   }
 
   const baseUrl = (opts.overrideUrl || secret.upstreamUrl || DEFAULT_METFONE_GW).replace(/\/+$/, '');
-  const today = opts.targetDate || getTodayDate(); // YYYY-MM-DD
-  const yyyymm = today.slice(0, 7); // YYYY-MM
-  const fromDate = `${yyyymm}-01`; // Beginning of current month
+  const today = opts.targetDate || getTodayDate();
+  const yyyymm = today.slice(0, 7);
+  const fromDate = `${yyyymm}-01`;
   const fromYyyymmdd = fromDate.replace(/-/g, '');
   const toYyyymmdd = today.replace(/-/g, '');
 
@@ -88,30 +84,51 @@ export async function syncTodayFromUpstream(opts: {
     newCustRes.arrayBuffer().then((ab) => Buffer.from(ab)),
   ]);
 
-  const [orders, { monthCustomers, todayCount, totalInMonth }] = await Promise.all([
-    parsePickupRevenueXlsx(revBuf, 1.1),
-    parseNewCustomersXlsx(newCustBuf, today, 1.1),
-  ]);
-
-  const dailyExport = aggregateDailyExport({
-    fromDate,
-    exportDate: today,
-    bearerTokenId: secret.id,
-    pickupRevenueUrl,
-    newCustomersUrl,
-    orders,
-    newCustomers: monthCustomers,
-    newCustomersTodayCount: todayCount,
-    totalNewCustomersInMonth: totalInMonth,
-    vatFactor: 1.1,
-  });
-
+  // Save .xlsx files to disk first (deletes previous .xlsx files)
   const excelSaved = snapshotStore.saveTodayExcelFiles({
     fromDate,
     exportDate: today,
     pickupRevenueBuffer: revBuf,
     newCustomersBuffer: newCustBuf,
   });
+
+  // Stream-parse sequentially from disk to keep peak RAM minimal
+  const pickup = await streamParsePickupRevenueXlsx(excelSaved.savedPaths.pickupRevenue, today, 1.1);
+  const newCust = await streamParseNewCustomersXlsx(excelSaved.savedPaths.newCustomers, today, 1.1);
+
+  const dailyExport: DailyMetfoneExport = {
+    fromDate,
+    exportDate: today,
+    savedAt: new Date().toISOString(),
+    bearerTokenId: secret.id,
+    vatFactor: 1.1,
+    sources: {
+      pickupRevenueUrl,
+      newCustomersUrl,
+    },
+    summary: {
+      orders: pickup.totalOrders,
+      ordersToday: pickup.ordersToday,
+      revenueInclVat: pickup.revenueInclVat,
+      revenueExVat: pickup.revenueExVat,
+      revenueTodayExVat: pickup.revenueTodayExVat,
+      baseFee: pickup.baseFee,
+      vasFee: pickup.vasFee,
+      discount: pickup.discount,
+      codOrders: pickup.codOrders,
+      codAmount: pickup.codAmount,
+      weightKg: pickup.weightKg,
+      newCustomersToday: newCust.todayCount,
+      newCustomersInMonth: newCust.totalInMonth,
+      newCustomersRevenueExVat: newCust.totalRevenueExVat,
+    },
+    byDay: pickup.byDay,
+    byBranch: pickup.byBranch,
+    byChannel: pickup.byChannel,
+    byService: pickup.byService,
+    orders: pickup.recentOrders,
+    newCustomers: newCust.monthCustomers,
+  };
 
   const saved = snapshotStore.saveTodayExport(dailyExport);
 

@@ -151,6 +151,7 @@ export const snapshotStore = {
     newCustomersBuffer: Buffer;
   }): {
     savedFiles: { pickupRevenue: string; newCustomers: string };
+    savedPaths: { pickupRevenue: string; newCustomers: string };
     deletedFiles: string[];
   } {
     ensureDir();
@@ -186,6 +187,7 @@ export const snapshotStore = {
 
     return {
       savedFiles: { pickupRevenue: pickupName, newCustomers: newCustName },
+      savedPaths: { pickupRevenue: pickupPath, newCustomers: newCustPath },
       deletedFiles,
     };
   },

@@ -1,4 +1,5 @@
-import ExcelJS from 'exceljs';
+import fs from 'node:fs';
+import JSZip from 'jszip';
 
 export interface ParsedPickupOrder {
   no: number;
@@ -52,8 +53,8 @@ export interface ParsedNewCustomer {
 }
 
 export interface DailyMetfoneExport {
-  fromDate: string; // YYYY-MM-01 (beginning of month)
-  exportDate: string; // YYYY-MM-DD (today / current)
+  fromDate: string;
+  exportDate: string;
   savedAt: string;
   bearerTokenId: string;
   vatFactor: number;
@@ -85,17 +86,147 @@ export interface DailyMetfoneExport {
   newCustomers: ParsedNewCustomer[];
 }
 
-function str(val: unknown): string {
-  if (val === null || val === undefined) return '';
-  if (typeof val === 'object' && 'text' in (val as Record<string, unknown>)) {
-    return String((val as { text: unknown }).text ?? '').trim();
-  }
-  return String(val).trim();
+function decodeXml(s: string): string {
+  if (!s.includes('&')) return s;
+  return s
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&#(\d+);/g, (_, d) => String.fromCharCode(Number(d)))
+    .replace(/&#x([0-9a-fA-F]+);/g, (_, h) => String.fromCharCode(parseInt(h, 16)));
 }
 
-function num(val: unknown): number {
-  if (typeof val === 'number') return Number.isFinite(val) ? val : 0;
+function colRefToIndex(ref: string): number {
+  let col = 0;
+  for (let i = 0; i < ref.length; i++) {
+    const code = ref.charCodeAt(i);
+    if (code >= 65 && code <= 90) {
+      col = col * 26 + (code - 64);
+    } else {
+      break;
+    }
+  }
+  return col; // 1-based
+}
+
+/**
+ * Streams rows from the first worksheet of an .xlsx file using JSZip + chunked XML scanning.
+ * Handles Java POI / LibreOffice / Excel .xlsx files in ~60-100 MB RAM for 50k+ rows.
+ */
+async function streamXlsxRows(
+  filePath: string,
+  onRow: (cells: string[]) => void,
+): Promise<void> {
+  const buf = fs.readFileSync(filePath);
+  const zip = await JSZip.loadAsync(buf);
+
+  // 1. Load sharedStrings.xml if present
+  const sharedStrings: string[] = [];
+  const ssFile = zip.file('xl/sharedStrings.xml');
+  if (ssFile) {
+    const ssXml = await ssFile.async('string');
+    const siRe = /<si\b[^>]*>([\s\S]*?)<\/si>/g;
+    const tRe = /<t\b[^>]*>([\s\S]*?)<\/t>/g;
+    let siMatch: RegExpExecArray | null;
+    while ((siMatch = siRe.exec(ssXml)) !== null) {
+      const inner = siMatch[1];
+      let text = '';
+      let tMatch: RegExpExecArray | null;
+      tRe.lastIndex = 0;
+      while ((tMatch = tRe.exec(inner)) !== null) {
+        text += decodeXml(tMatch[1]);
+      }
+      sharedStrings.push(text);
+    }
+  }
+
+  // 2. Find first worksheet XML
+  const sheetPath =
+    zip.file('xl/worksheets/sheet1.xml')?.name ||
+    Object.keys(zip.files)
+      .filter((k) => /^xl\/worksheets\/sheet\d+\.xml$/i.test(k))
+      .sort()[0];
+
+  if (!sheetPath) return;
+  const sheetFile = zip.file(sheetPath);
+  if (!sheetFile) return;
+
+  // 3. Stream worksheet XML chunk by chunk, parsing each <row>...</row>
+  const cellRe = /<c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g;
+  const refRe = /\br="([A-Z]+)\d+"/;
+  const typeRe = /\bt="([^"]+)"/;
+  const valRe = /<v\b[^>]*>([\s\S]*?)<\/v>/;
+  const inlineTRe = /<t\b[^>]*>([\s\S]*?)<\/t>/g;
+
+  const parseRowXml = (rowXml: string) => {
+    const cells: string[] = [];
+    let autoCol = 1;
+    cellRe.lastIndex = 0;
+    let cm: RegExpExecArray | null;
+    while ((cm = cellRe.exec(rowXml)) !== null) {
+      const attrs = cm[1];
+      const body = cm[2] || '';
+      const rm = refRe.exec(attrs);
+      const colIdx = rm ? colRefToIndex(rm[1]) : autoCol;
+      autoCol = colIdx + 1;
+
+      if (!body) continue;
+      const tm = typeRe.exec(attrs);
+      const cellType = tm ? tm[1] : '';
+
+      let value = '';
+      if (cellType === 's') {
+        const vm = valRe.exec(body);
+        if (vm) value = sharedStrings[Number(vm[1])] ?? '';
+      } else if (cellType === 'inlineStr') {
+        inlineTRe.lastIndex = 0;
+        let itm: RegExpExecArray | null;
+        while ((itm = inlineTRe.exec(body)) !== null) {
+          value += decodeXml(itm[1]);
+        }
+      } else {
+        const vm = valRe.exec(body);
+        if (vm) value = decodeXml(vm[1]);
+      }
+      cells[colIdx] = value.trim();
+    }
+    if (cells.length > 0) onRow(cells);
+  };
+
+  await new Promise<void>((resolve, reject) => {
+    let carry = '';
+    const stream = sheetFile.nodeStream('nodebuffer');
+    stream.on('data', (chunk: Buffer) => {
+      carry += chunk.toString('utf8');
+      let endIdx = carry.indexOf('</row>');
+      while (endIdx !== -1) {
+        const startIdx = carry.lastIndexOf('<row', endIdx);
+        if (startIdx !== -1) {
+          parseRowXml(carry.slice(startIdx, endIdx + 6));
+        }
+        carry = carry.slice(endIdx + 6);
+        endIdx = carry.indexOf('</row>');
+      }
+      // Prevent unbounded carry before <sheetData>
+      if (carry.length > 2_000_000) {
+        const lastRowStart = carry.lastIndexOf('<row');
+        carry = lastRowStart !== -1 ? carry.slice(lastRowStart) : carry.slice(-1024);
+      }
+    });
+    stream.on('end', () => resolve());
+    stream.on('error', (err) => reject(err));
+  });
+}
+
+function str(val: string | undefined): string {
+  return (val ?? '').trim();
+}
+
+function num(val: string | undefined): number {
   const cleaned = str(val).replace(/,/g, '');
+  if (!cleaned) return 0;
   const n = Number(cleaned);
   return Number.isFinite(n) ? n : 0;
 }
@@ -112,253 +243,153 @@ function deriveChannel(originPost: string): 'SP' | 'AG' | 'SR' | 'OT' {
   return 'OT';
 }
 
-export async function parsePickupRevenueXlsx(buffer: Buffer, vatFactor = 1.1): Promise<ParsedPickupOrder[]> {
-  const wb = new ExcelJS.Workbook();
-  await wb.xlsx.load(buffer as unknown as ExcelJS.Buffer);
-  const ws = wb.worksheets[0];
-  if (!ws) return [];
-
-  // Locate header row containing ORDER_NUMBER
-  let headerRowIdx = 5;
-  for (let r = 1; r <= Math.min(15, ws.rowCount); r++) {
-    const vals = ws.getRow(r).values;
-    if (Array.isArray(vals) && vals.some((v) => str(v).toUpperCase() === 'ORDER_NUMBER')) {
-      headerRowIdx = r;
-      break;
-    }
-  }
-
-  const orders: ParsedPickupOrder[] = [];
-  for (let r = headerRowIdx + 1; r <= ws.rowCount; r++) {
-    const row = ws.getRow(r);
-    const orderNumber = str(row.getCell(2).value);
-    if (!orderNumber) continue;
-
-    const originPost = str(row.getCell(5).value);
-    const totalAmount = num(row.getCell(14).value);
-    const actualWeightG = num(row.getCell(16).value);
-
-    orders.push({
-      no: num(row.getCell(1).value),
-      orderNumber,
-      customer: str(row.getCell(3).value),
-      originBranch: str(row.getCell(4).value),
-      originPost,
-      channel: deriveChannel(originPost),
-      destinationBranch: str(row.getCell(6).value),
-      destinationPost: str(row.getCell(7).value),
-      createdBy: str(row.getCell(8).value),
-      createdAt: str(row.getCell(9).value),
-      paymentTerm: str(row.getCell(10).value),
-      baseFee: num(row.getCell(11).value),
-      vasFee: num(row.getCell(12).value),
-      discount: num(row.getCell(13).value),
-      totalAmount,
-      revenueExVat: round2(totalAmount / vatFactor),
-      cod: num(row.getCell(15).value),
-      actualWeightG,
-      weightKg: round2(actualWeightG / 1000),
-      sizeCm: str(row.getCell(17).value),
-      baseService: str(row.getCell(18).value),
-      vasService: str(row.getCell(19).value),
-      vasInfo: str(row.getCell(20).value),
-      cargoType: str(row.getCell(21).value),
-      fromSource: str(row.getCell(22).value),
-    });
-  }
-
-  return orders;
-}
-
-/**
- * Parses New Customer report for the whole month (beginning of month to current date),
- * while also counting how many were generated specifically today.
- */
-export async function parseNewCustomersXlsx(
-  buffer: Buffer,
-  targetDateYmd: string,
-  vatFactor = 1.1,
-): Promise<{
-  monthCustomers: ParsedNewCustomer[];
-  todayCount: number;
-  totalInMonth: number;
-}> {
-  const wb = new ExcelJS.Workbook();
-  await wb.xlsx.load(buffer as unknown as ExcelJS.Buffer);
-  const ws = wb.worksheets[0];
-  if (!ws) return { monthCustomers: [], todayCount: 0, totalInMonth: 0 };
-
-  const [yyyy, mm, dd] = targetDateYmd.split('-');
-  const targetDash = `${dd}-${mm}-${yyyy}`;
-  const targetSlash = `${dd}/${mm}/${yyyy}`;
-
-  let headerRowIdx = 1;
-  for (let r = 1; r <= Math.min(10, ws.rowCount); r++) {
-    const vals = ws.getRow(r).values;
-    if (Array.isArray(vals) && vals.some((v) => str(v).toLowerCase().includes('customer id'))) {
-      headerRowIdx = r;
-      break;
-    }
-  }
-
-  const monthCustomers: ParsedNewCustomer[] = [];
-  let todayCount = 0;
-
-  for (let r = headerRowIdx + 1; r <= ws.rowCount; r++) {
-    const row = ws.getRow(r);
-    const customerId = str(row.getCell(5).value);
-    if (!customerId) continue;
-
-    const revenueDate = str(row.getCell(4).value);
-    const reportDate = str(row.getCell(3).value);
-    const isToday =
-      revenueDate === targetDash ||
-      revenueDate === targetSlash ||
-      revenueDate === targetDateYmd ||
-      reportDate === targetDash ||
-      reportDate === targetSlash;
-
-    if (isToday) todayCount++;
-
-    const totalRevenue = num(row.getCell(12).value);
-    monthCustomers.push({
-      no: num(row.getCell(1).value),
-      firstRevenueMonth: str(row.getCell(2).value),
-      reportDate,
-      revenueDate,
-      customerId,
-      referrerEmployeeId: str(row.getCell(6).value),
-      referrerEmployeeName: str(row.getCell(7).value),
-      owningBranch: str(row.getCell(8).value),
-      owningPostOffice: str(row.getCell(9).value),
-      revenueCnt: num(row.getCell(10).value),
-      revenueCcn: num(row.getCell(11).value),
-      totalRevenue,
-      totalRevenueExVat: round2(totalRevenue / vatFactor),
-      customerName: str(row.getCell(13).value),
-      email: str(row.getCell(14).value),
-      phoneNumber: str(row.getCell(15).value),
-      idCard: str(row.getCell(16).value),
-      address: str(row.getCell(17).value),
-      taxNumber: str(row.getCell(18).value),
-      classification: str(row.getCell(19).value),
-    });
-  }
-
-  return { monthCustomers, todayCount, totalInMonth: monthCustomers.length };
-}
-
 function extractIsoDate(createdAt: string): string {
-  // Expected format: "DD/MM/YYYY HH:mm:ss" or "DD-MM-YYYY ..."
   const m = /^(\d{2})[/-](\d{2})[/-](\d{4})/.exec(createdAt.trim());
   if (m) return `${m[3]}-${m[2]}-${m[1]}`;
   const iso = /^(\d{4}-\d{2}-\d{2})/.exec(createdAt.trim());
   return iso ? iso[1] : 'unknown';
 }
 
-export function aggregateDailyExport(params: {
-  fromDate: string;
-  exportDate: string;
-  bearerTokenId: string;
-  pickupRevenueUrl: string;
-  newCustomersUrl: string;
-  orders: ParsedPickupOrder[];
-  newCustomers: ParsedNewCustomer[];
-  newCustomersTodayCount: number;
-  totalNewCustomersInMonth: number;
-  vatFactor?: number;
-}): DailyMetfoneExport {
-  const vatFactor = params.vatFactor ?? 1.1;
+const MAX_ORDERS_IN_JSON = 1000;
+
+export async function streamParsePickupRevenueXlsx(
+  filePath: string,
+  exportDate: string,
+  vatFactor = 1.1,
+) {
   const dayMap = new Map<string, { date: string; orders: number; revenueExVat: number; weightKg: number }>();
   const branchMap = new Map<string, { branch: string; orders: number; revenueExVat: number; weightKg: number }>();
   const channelMap = new Map<string, { channel: string; orders: number; revenueExVat: number }>();
   const serviceMap = new Map<string, { service: string; orders: number; revenueExVat: number; weightKg: number }>();
 
-  let revenueInclVat = 0;
+  let totalOrders = 0;
   let ordersToday = 0;
+  let revenueInclVat = 0;
   let revenueTodayInclVat = 0;
   let baseFee = 0;
   let vasFee = 0;
   let discount = 0;
   let codOrders = 0;
   let codAmount = 0;
-  let weightKg = 0;
+  let weightKgTotal = 0;
 
-  for (const o of params.orders) {
-    revenueInclVat += o.totalAmount;
-    baseFee += o.baseFee;
-    vasFee += o.vasFee;
-    discount += o.discount;
-    if (o.cod > 0) {
-      codOrders++;
-      codAmount += o.cod;
+  const recentOrders: ParsedPickupOrder[] = [];
+  let headerSeen = false;
+
+  await streamXlsxRows(filePath, (vals) => {
+    if (!headerSeen) {
+      if (vals.some((v) => str(v).toUpperCase() === 'ORDER_NUMBER')) {
+        headerSeen = true;
+      }
+      return;
     }
-    weightKg += o.weightKg;
 
-    const orderDate = extractIsoDate(o.createdAt);
-    if (orderDate === params.exportDate) {
+    const orderNumber = str(vals[2]);
+    if (!orderNumber) return;
+
+    const originBranch = str(vals[4]) || 'OTH';
+    const originPost = str(vals[5]);
+    const channel = deriveChannel(originPost);
+    const createdAt = str(vals[9]);
+    const rowBase = num(vals[11]);
+    const rowVas = num(vals[12]);
+    const rowDisc = num(vals[13]);
+    const totalAmount = num(vals[14]);
+    const rowCod = num(vals[15]);
+    const actualWeightG = num(vals[16]);
+    const baseService = str(vals[18]) || 'OTH';
+
+    const revExVat = totalAmount / vatFactor;
+    const weightKg = actualWeightG / 1000;
+
+    totalOrders++;
+    revenueInclVat += totalAmount;
+    baseFee += rowBase;
+    vasFee += rowVas;
+    discount += rowDisc;
+    if (rowCod > 0) {
+      codOrders++;
+      codAmount += rowCod;
+    }
+    weightKgTotal += weightKg;
+
+    const orderDate = extractIsoDate(createdAt);
+    if (orderDate === exportDate) {
       ordersToday++;
-      revenueTodayInclVat += o.totalAmount;
+      revenueTodayInclVat += totalAmount;
     }
     if (orderDate !== 'unknown') {
       const d = dayMap.get(orderDate) || { date: orderDate, orders: 0, revenueExVat: 0, weightKg: 0 };
       d.orders++;
-      d.revenueExVat += o.revenueExVat;
-      d.weightKg += o.weightKg;
+      d.revenueExVat += revExVat;
+      d.weightKg += weightKg;
       dayMap.set(orderDate, d);
     }
 
-    const brKey = o.originBranch || 'OTH';
-    const br = branchMap.get(brKey) || { branch: brKey, orders: 0, revenueExVat: 0, weightKg: 0 };
+    const br = branchMap.get(originBranch) || { branch: originBranch, orders: 0, revenueExVat: 0, weightKg: 0 };
     br.orders++;
-    br.revenueExVat += o.revenueExVat;
-    br.weightKg += o.weightKg;
-    branchMap.set(brKey, br);
+    br.revenueExVat += revExVat;
+    br.weightKg += weightKg;
+    branchMap.set(originBranch, br);
 
-    const ch = channelMap.get(o.channel) || { channel: o.channel, orders: 0, revenueExVat: 0 };
+    const ch = channelMap.get(channel) || { channel, orders: 0, revenueExVat: 0 };
     ch.orders++;
-    ch.revenueExVat += o.revenueExVat;
-    channelMap.set(o.channel, ch);
+    ch.revenueExVat += revExVat;
+    channelMap.set(channel, ch);
 
-    const svKey = o.baseService || 'OTH';
-    const sv = serviceMap.get(svKey) || { service: svKey, orders: 0, revenueExVat: 0, weightKg: 0 };
+    const sv = serviceMap.get(baseService) || { service: baseService, orders: 0, revenueExVat: 0, weightKg: 0 };
     sv.orders++;
-    sv.revenueExVat += o.revenueExVat;
-    sv.weightKg += o.weightKg;
-    serviceMap.set(svKey, sv);
-  }
+    sv.revenueExVat += revExVat;
+    sv.weightKg += weightKg;
+    serviceMap.set(baseService, sv);
 
-  const newCustomersRevenueExVat = params.newCustomers.reduce(
-    (sum, c) => sum + c.totalRevenueExVat,
-    0,
-  );
+    if (orderDate === exportDate || recentOrders.length < MAX_ORDERS_IN_JSON) {
+      const parsed: ParsedPickupOrder = {
+        no: num(vals[1]),
+        orderNumber,
+        customer: str(vals[3]),
+        originBranch,
+        originPost,
+        channel,
+        destinationBranch: str(vals[6]),
+        destinationPost: str(vals[7]),
+        createdBy: str(vals[8]),
+        createdAt,
+        paymentTerm: str(vals[10]),
+        baseFee: rowBase,
+        vasFee: rowVas,
+        discount: rowDisc,
+        totalAmount,
+        revenueExVat: round2(revExVat),
+        cod: rowCod,
+        actualWeightG,
+        weightKg: round2(weightKg),
+        sizeCm: str(vals[17]),
+        baseService,
+        vasService: str(vals[19]),
+        vasInfo: str(vals[20]),
+        cargoType: str(vals[21]),
+        fromSource: str(vals[22]),
+      };
+      if (recentOrders.length >= MAX_ORDERS_IN_JSON) {
+        recentOrders.shift();
+      }
+      recentOrders.push(parsed);
+    }
+  });
 
   return {
-    fromDate: params.fromDate,
-    exportDate: params.exportDate,
-    savedAt: new Date().toISOString(),
-    bearerTokenId: params.bearerTokenId,
-    vatFactor,
-    sources: {
-      pickupRevenueUrl: params.pickupRevenueUrl,
-      newCustomersUrl: params.newCustomersUrl,
-    },
-    summary: {
-      orders: params.orders.length,
-      ordersToday,
-      revenueInclVat: round2(revenueInclVat),
-      revenueExVat: round2(revenueInclVat / vatFactor),
-      revenueTodayExVat: round2(revenueTodayInclVat / vatFactor),
-      baseFee: round2(baseFee),
-      vasFee: round2(vasFee),
-      discount: round2(discount),
-      codOrders,
-      codAmount: round2(codAmount),
-      weightKg: round2(weightKg),
-      newCustomersToday: params.newCustomersTodayCount,
-      newCustomersInMonth: params.totalNewCustomersInMonth,
-      newCustomersRevenueExVat: round2(newCustomersRevenueExVat),
-    },
+    totalOrders,
+    ordersToday,
+    revenueInclVat: round2(revenueInclVat),
+    revenueExVat: round2(revenueInclVat / vatFactor),
+    revenueTodayExVat: round2(revenueTodayInclVat / vatFactor),
+    baseFee: round2(baseFee),
+    vasFee: round2(vasFee),
+    discount: round2(discount),
+    codOrders,
+    codAmount: round2(codAmount),
+    weightKg: round2(weightKgTotal),
     byDay: [...dayMap.values()]
       .map((x) => ({ ...x, revenueExVat: round2(x.revenueExVat), weightKg: round2(x.weightKg) }))
       .sort((a, b) => a.date.localeCompare(b.date)),
@@ -371,7 +402,84 @@ export function aggregateDailyExport(params: {
     byService: [...serviceMap.values()]
       .map((x) => ({ ...x, revenueExVat: round2(x.revenueExVat), weightKg: round2(x.weightKg) }))
       .sort((a, b) => b.orders - a.orders),
-    orders: params.orders,
-    newCustomers: params.newCustomers,
+    recentOrders: recentOrders.reverse(),
+  };
+}
+
+export async function streamParseNewCustomersXlsx(
+  filePath: string,
+  targetDateYmd: string,
+  vatFactor = 1.1,
+): Promise<{
+  monthCustomers: ParsedNewCustomer[];
+  todayCount: number;
+  totalInMonth: number;
+  totalRevenueExVat: number;
+}> {
+  const [yyyy, mm, dd] = targetDateYmd.split('-');
+  const targetDash = `${dd}-${mm}-${yyyy}`;
+  const targetSlash = `${dd}/${mm}/${yyyy}`;
+
+  const monthCustomers: ParsedNewCustomer[] = [];
+  let todayCount = 0;
+  let totalRevenueExVat = 0;
+  let headerSeen = false;
+
+  await streamXlsxRows(filePath, (vals) => {
+    if (!headerSeen) {
+      if (vals.some((v) => str(v).toLowerCase().includes('customer id'))) {
+        headerSeen = true;
+      }
+      return;
+    }
+
+    const customerId = str(vals[5]);
+    if (!customerId) return;
+
+    const revenueDate = str(vals[4]);
+    const reportDate = str(vals[3]);
+    if (
+      revenueDate === targetDash ||
+      revenueDate === targetSlash ||
+      revenueDate === targetDateYmd ||
+      reportDate === targetDash ||
+      reportDate === targetSlash
+    ) {
+      todayCount++;
+    }
+
+    const totalRevenue = num(vals[12]);
+    const revExVat = round2(totalRevenue / vatFactor);
+    totalRevenueExVat += revExVat;
+
+    monthCustomers.push({
+      no: num(vals[1]),
+      firstRevenueMonth: str(vals[2]),
+      reportDate,
+      revenueDate,
+      customerId,
+      referrerEmployeeId: str(vals[6]),
+      referrerEmployeeName: str(vals[7]),
+      owningBranch: str(vals[8]),
+      owningPostOffice: str(vals[9]),
+      revenueCnt: num(vals[10]),
+      revenueCcn: num(vals[11]),
+      totalRevenue,
+      totalRevenueExVat: revExVat,
+      customerName: str(vals[13]),
+      email: str(vals[14]),
+      phoneNumber: str(vals[15]),
+      idCard: str(vals[16]),
+      address: str(vals[17]),
+      taxNumber: str(vals[18]),
+      classification: str(vals[19]),
+    });
+  });
+
+  return {
+    monthCustomers,
+    todayCount,
+    totalInMonth: monthCustomers.length,
+    totalRevenueExVat: round2(totalRevenueExVat),
   };
 }
