@@ -1,0 +1,12 @@
+node_modules
+dashboard-react/node_modules
+dist
+dashboard-react/dist
+data
+.env
+.env.local
+dashboard-react/.env*
+*.log
+.git
+.DS_Store
+Dashboard kinh doanh*.html
