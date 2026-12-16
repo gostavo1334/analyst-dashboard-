@@ -66,6 +66,38 @@ export async function runScheduledSync(trigger: 'startup' | 'interval' | 'manual
   }
 }
 
+export function resetNextRunTimer(): void {
+  if (!timer) return;
+  clearInterval(timer);
+  const ms = intervalMs();
+  nextRunAt = new Date(Date.now() + ms).toISOString();
+  timer = setInterval(() => {
+    void runScheduledSync('interval');
+  }, ms);
+  timer.unref();
+}
+
+export function recordManualSyncSuccess(res: {
+  exportDate: string;
+  summary: { orders: number; newCustomersToday: number };
+  savedExcelFiles: { pickupRevenue: string; newCustomers: string };
+  deletedExcelFiles: string[];
+  deletedSnapshots: string[];
+}): void {
+  runCount++;
+  lastRunAt = new Date().toISOString();
+  lastError = null;
+  lastResult = {
+    exportDate: res.exportDate,
+    orders: res.summary.orders,
+    newCustomersToday: res.summary.newCustomersToday,
+    savedExcelFiles: res.savedExcelFiles,
+    deletedExcelFiles: res.deletedExcelFiles,
+    deletedSnapshots: res.deletedSnapshots,
+  };
+  resetNextRunTimer();
+}
+
 export function startExportScheduler(): void {
   if (timer) return;
   const ms = intervalMs();

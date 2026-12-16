@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { snapshotStore } from '../store/snapshotStore.js';
 import { syncTodayFromUpstream } from '../services/upstreamSync.js';
-import { getSchedulerStatus } from '../services/scheduler.js';
+import { getSchedulerStatus, recordManualSyncSuccess } from '../services/scheduler.js';
 
 /**
  * Same-origin Backend-for-Frontend (BFF) routes for the built-in React dashboard.
@@ -33,6 +33,7 @@ uiApiRouter.get('/export/today', (req, res) => {
     exportDate: daily.exportDate,
     savedAt: daily.savedAt,
     vatFactor: daily.vatFactor,
+    scheduler: getSchedulerStatus(),
     summary: daily.summary,
     byDay: daily.byDay ?? [],
     byBranch: daily.byBranch,
@@ -64,8 +65,10 @@ uiApiRouter.get('/data', (_req, res) => {
 uiApiRouter.post('/sync', async (_req, res) => {
   try {
     const result = await syncTodayFromUpstream();
+    recordManualSyncSuccess(result);
     res.json({
       message: `Synced ${result.fromDate} → ${result.exportDate} and replaced old Excel files.`,
+      scheduler: getSchedulerStatus(),
       ...result,
     });
   } catch (err) {

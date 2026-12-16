@@ -49,11 +49,22 @@ export interface TodayNewCustomer {
   classification: string;
 }
 
+export interface SchedulerInfo {
+  enabled: boolean;
+  intervalMinutes: number;
+  running: boolean;
+  runCount: number;
+  lastRunAt: string | null;
+  nextRunAt: string | null;
+  lastError: string | null;
+}
+
 export interface TodayExportResponse {
   fromDate?: string;
   exportDate: string;
   savedAt: string;
   vatFactor: number;
+  scheduler?: SchedulerInfo;
   summary: TodaySummary;
   byDay?: Array<{ date: string; orders: number; revenueExVat: number; weightKg: number }>;
   byBranch: Array<{ branch: string; orders: number; revenueExVat: number; weightKg: number }>;
@@ -139,6 +150,10 @@ export function fetchTodayExport() {
 
 export function fetchHistoricalData() {
   return apiFetch<DashboardDataResponse>('/ui-api/data');
+}
+
+export function fetchSchedulerStatus() {
+  return apiFetch<{ scheduler: SchedulerInfo }>('/ui-api/status');
 }
 
 export function triggerTodaySync() {

@@ -1,8 +1,10 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { RefreshCw } from 'lucide-react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { Clock, RefreshCw } from 'lucide-react';
 import {
+  fetchSchedulerStatus,
   fetchTodayExport,
   triggerTodaySync,
+  type SchedulerInfo,
   type TodayExportResponse,
 } from './api';
 import { TodayLiveView } from './views/TodayLiveView';
@@ -23,31 +25,68 @@ const TABS: Array<{ id: TabId; label: string }> = [
   { id: 'customers', label: 'Customers' },
 ];
 
+function formatCountdown(ms: number): string {
+  const totalSec = Math.max(0, Math.floor(ms / 1000));
+  const mins = Math.floor(totalSec / 60);
+  const secs = totalSec % 60;
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
 export default function App() {
   const [tab, setTab] = useState<TabId>('overview');
   const [todayData, setTodayData] = useState<TodayExportResponse | null>(null);
+  const [scheduler, setScheduler] = useState<SchedulerInfo | null>(null);
+  const [nowMs, setNowMs] = useState(() => Date.now());
   const [loading, setLoading] = useState(true);
   const [syncing, setSyncing] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  const autoReloadedForRef = useRef<string | null>(null);
 
-  const loadAll = useCallback(async () => {
-    setLoading(true);
+  const loadAll = useCallback(async (silent = false) => {
+    if (!silent) setLoading(true);
     setError('');
     try {
       const res = await fetchTodayExport();
       setTodayData(res);
+      if (res.scheduler) {
+        setScheduler(res.scheduler);
+      } else {
+        fetchSchedulerStatus()
+          .then((st) => setScheduler(st.scheduler))
+          .catch(() => {});
+      }
     } catch (e) {
-      setTodayData(null);
+      if (!silent) setTodayData(null);
       setError(e instanceof Error ? e.message : 'Failed to load Month-to-Date data.');
+      fetchSchedulerStatus()
+        .then((st) => setScheduler(st.scheduler))
+        .catch(() => {});
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, []);
 
   useEffect(() => {
     loadAll();
   }, [loadAll]);
+
+  // 1-second tick for live NOC export countdown
+  useEffect(() => {
+    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  // Auto-refresh dashboard shortly after the scheduled NOC export fires
+  useEffect(() => {
+    const nextIso = scheduler?.nextRunAt;
+    if (!nextIso) return;
+    const remaining = new Date(nextIso).getTime() - nowMs;
+    if (remaining <= -8000 && autoReloadedForRef.current !== nextIso) {
+      autoReloadedForRef.current = nextIso;
+      void loadAll(true);
+    }
+  }, [nowMs, scheduler?.nextRunAt, loadAll]);
 
   const handleSyncToday = async () => {
     setSyncing(true);
@@ -58,13 +97,25 @@ export default function App() {
       setNotice(
         `Synced ${res.exportDate}: ${res.summary.orders.toLocaleString()} orders, ${res.summary.newCustomersInMonth.toLocaleString()} new customers (MTD).`,
       );
-      await loadAll();
+      await loadAll(true);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Sync failed.');
     } finally {
       setSyncing(false);
     }
   };
+
+  const remainingMs = scheduler?.nextRunAt
+    ? new Date(scheduler.nextRunAt).getTime() - nowMs
+    : null;
+  const countdownText =
+    syncing || scheduler?.running
+      ? 'Exporting NOC...'
+      : remainingMs !== null
+        ? remainingMs > 0
+          ? `Next NOC export ${formatCountdown(remainingMs)}`
+          : 'Refreshing...'
+        : null;
 
   return (
     <>
@@ -93,6 +144,19 @@ export default function App() {
           </nav>
 
           <div className="actions">
+            {countdownText && (
+              <span
+                className="pill-badge num"
+                title={
+                  scheduler?.nextRunAt
+                    ? `Scheduled NOC export at ${new Date(scheduler.nextRunAt).toLocaleTimeString()}`
+                    : 'Scheduled NOC export'
+                }
+              >
+                <Clock size={12} />
+                {countdownText}
+              </span>
+            )}
             <button
               className="btn btn-primary"
               onClick={handleSyncToday}
