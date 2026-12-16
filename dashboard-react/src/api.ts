@@ -59,6 +59,22 @@ export interface TodayExportResponse {
   byBranch: Array<{ branch: string; orders: number; revenueExVat: number; weightKg: number }>;
   byChannel: Array<{ channel: string; orders: number; revenueExVat: number }>;
   byService: Array<{ service: string; orders: number; revenueExVat: number; weightKg: number }>;
+  byWeightTier?: Array<{
+    tier: string;
+    orders: number;
+    revenueExVat: number;
+    weightKg: number;
+    baseFee: number;
+    vasFee: number;
+    discount: number;
+  }>;
+  topCustomers?: Array<{
+    customer: string;
+    branch: string;
+    orders: number;
+    revenueExVat: number;
+    weightKg: number;
+  }>;
   orders: TodayOrder[];
   newCustomers: TodayNewCustomer[];
 }

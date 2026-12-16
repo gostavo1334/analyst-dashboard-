@@ -82,6 +82,22 @@ export interface DailyMetfoneExport {
   byBranch: Array<{ branch: string; orders: number; revenueExVat: number; weightKg: number }>;
   byChannel: Array<{ channel: string; orders: number; revenueExVat: number }>;
   byService: Array<{ service: string; orders: number; revenueExVat: number; weightKg: number }>;
+  byWeightTier?: Array<{
+    tier: string;
+    orders: number;
+    revenueExVat: number;
+    weightKg: number;
+    baseFee: number;
+    vasFee: number;
+    discount: number;
+  }>;
+  topCustomers?: Array<{
+    customer: string;
+    branch: string;
+    orders: number;
+    revenueExVat: number;
+    weightKg: number;
+  }>;
   orders: ParsedPickupOrder[];
   newCustomers: ParsedNewCustomer[];
 }
@@ -251,6 +267,15 @@ function extractIsoDate(createdAt: string): string {
 }
 
 const MAX_ORDERS_IN_JSON = 1000;
+const WEIGHT_TIERS = ['≤3 kg', '3–5 kg', '5–30 kg', '30–50 kg', '>50 kg'] as const;
+
+function weightTierIndex(kg: number): number {
+  if (kg <= 3) return 0;
+  if (kg <= 5) return 1;
+  if (kg <= 30) return 2;
+  if (kg <= 50) return 3;
+  return 4;
+}
 
 export async function streamParsePickupRevenueXlsx(
   filePath: string,
@@ -261,6 +286,19 @@ export async function streamParsePickupRevenueXlsx(
   const branchMap = new Map<string, { branch: string; orders: number; revenueExVat: number; weightKg: number }>();
   const channelMap = new Map<string, { channel: string; orders: number; revenueExVat: number }>();
   const serviceMap = new Map<string, { service: string; orders: number; revenueExVat: number; weightKg: number }>();
+  const tierArr = WEIGHT_TIERS.map((tier) => ({
+    tier,
+    orders: 0,
+    revenueExVat: 0,
+    weightKg: 0,
+    baseFee: 0,
+    vasFee: 0,
+    discount: 0,
+  }));
+  const custMap = new Map<
+    string,
+    { customer: string; branch: string; orders: number; revenueExVat: number; weightKg: number }
+  >();
 
   let totalOrders = 0;
   let ordersToday = 0;
@@ -343,6 +381,29 @@ export async function streamParsePickupRevenueXlsx(
     sv.weightKg += weightKg;
     serviceMap.set(baseService, sv);
 
+    const tierBucket = tierArr[weightTierIndex(weightKg)];
+    tierBucket.orders++;
+    tierBucket.revenueExVat += revExVat;
+    tierBucket.weightKg += weightKg;
+    tierBucket.baseFee += rowBase;
+    tierBucket.vasFee += rowVas;
+    tierBucket.discount += rowDisc;
+
+    const custLabel = str(vals[3]);
+    if (custLabel) {
+      const ce = custMap.get(custLabel) || {
+        customer: custLabel,
+        branch: originBranch,
+        orders: 0,
+        revenueExVat: 0,
+        weightKg: 0,
+      };
+      ce.orders++;
+      ce.revenueExVat += revExVat;
+      ce.weightKg += weightKg;
+      custMap.set(custLabel, ce);
+    }
+
     if (orderDate === exportDate || recentOrders.length < MAX_ORDERS_IN_JSON) {
       const parsed: ParsedPickupOrder = {
         no: num(vals[1]),
@@ -402,6 +463,18 @@ export async function streamParsePickupRevenueXlsx(
     byService: [...serviceMap.values()]
       .map((x) => ({ ...x, revenueExVat: round2(x.revenueExVat), weightKg: round2(x.weightKg) }))
       .sort((a, b) => b.orders - a.orders),
+    byWeightTier: tierArr.map((x) => ({
+      ...x,
+      revenueExVat: round2(x.revenueExVat),
+      weightKg: round2(x.weightKg),
+      baseFee: round2(x.baseFee),
+      vasFee: round2(x.vasFee),
+      discount: round2(x.discount),
+    })),
+    topCustomers: [...custMap.values()]
+      .sort((a, b) => b.revenueExVat - a.revenueExVat)
+      .slice(0, 100)
+      .map((x) => ({ ...x, revenueExVat: round2(x.revenueExVat), weightKg: round2(x.weightKg) })),
     recentOrders: recentOrders.reverse(),
   };
 }

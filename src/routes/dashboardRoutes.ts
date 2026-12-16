@@ -105,6 +105,8 @@ dashboardRouter.get('/export/today', requireApiKey('export:today'), (req, res) =
       byBranch: daily.byBranch,
       byChannel: daily.byChannel,
       byService: daily.byService,
+      byWeightTier: daily.byWeightTier ?? [],
+      topCustomers: daily.topCustomers ?? [],
       ...(includeRows && (dataset === 'all' || dataset === 'orders') ? { orders: daily.orders } : {}),
       ...(includeRows && (dataset === 'all' || dataset === 'newCustomers')
         ? { newCustomers: daily.newCustomers }

@@ -38,6 +38,8 @@ uiApiRouter.get('/export/today', (req, res) => {
     byBranch: daily.byBranch,
     byChannel: daily.byChannel,
     byService: daily.byService,
+    byWeightTier: daily.byWeightTier ?? [],
+    topCustomers: daily.topCustomers ?? [],
     ...(includeRows ? { orders: daily.orders, newCustomers: daily.newCustomers } : {}),
   });
 });

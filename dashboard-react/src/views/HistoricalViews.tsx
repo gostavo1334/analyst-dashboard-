@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import type { HistoricalDashboardData, TodayExportResponse } from '../api';
+import type { TodayExportResponse } from '../api';
 import { HorizontalBars, KpiCard, MinimalColumnChart } from '../components/Charts';
 import { CHANNEL_LABEL, fmtCompactUsd, fmtDelta, fmtInt, fmtKg, fmtPct, fmtUsd } from '../format';
 
@@ -175,52 +175,44 @@ export function OverviewView({ data }: { data: TodayExportResponse }) {
   );
 }
 
-export function BranchesView({ data }: { data: HistoricalDashboardData }) {
-  const { branches, channels } = useMemo(() => {
-    const bArr = data.br.map((b) => ({ code: b.c, name: b.n, orders: 0, rev: 0, kg: 0 }));
-    const cArr = data.ch.map((c) => ({ code: c, orders: 0, rev: 0 }));
-    for (const r of data.core) {
-      if (r[3] === 2) continue; // exclude CVT by default, matching original dashboard
-      const b = bArr[r[1]];
-      if (b) {
-        b.orders += r[4];
-        b.rev += r[5];
-        b.kg += r[11];
-      }
-      const c = cArr[r[2]];
-      if (c) {
-        c.orders += r[4];
-        c.rev += r[5];
-      }
-    }
-    bArr.sort((a, b) => b.rev - a.rev);
-    cArr.sort((a, b) => b.rev - a.rev);
-    return { branches: bArr, channels: cArr };
-  }, [data]);
+export function BranchesView({ data }: { data: TodayExportResponse }) {
+  const [search, setSearch] = useState('');
+  const branches = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return data.byBranch.filter((b) => !q || b.branch.toLowerCase().includes(q));
+  }, [data.byBranch, search]);
 
-  const totalRev = branches.reduce((s, b) => s + b.rev, 0);
+  const totalRev = data.summary.revenueExVat || 0;
 
   return (
     <>
       <div className="page-head">
         <div>
           <h1 className="page-title">Branches &amp; Channels</h1>
-          <p className="page-desc">22 branches and 4 sales channels · Excludes CVT transport orders</p>
+          <p className="page-desc">
+            Month-to-Date ({data.fromDate || data.exportDate} → {data.exportDate}) · {data.byBranch.length} active branches
+          </p>
         </div>
+        <input
+          className="input"
+          placeholder="Filter branch code..."
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+        />
       </div>
 
       <div className="split-col">
         <div className="card">
           <div className="card-head">
-            <h3 className="card-title">Top 10 Branches by Revenue</h3>
+            <h3 className="card-title">Top 10 Branches by Revenue (MTD)</h3>
             <span className="card-hint">Total: {fmtCompactUsd(totalRev)}</span>
           </div>
           <HorizontalBars
             accentFirst
-            items={branches.slice(0, 10).map((b) => ({
-              label: `${b.code} · ${b.name}`,
-              value: b.rev,
-              sublabel: `${fmtPct(totalRev > 0 ? b.rev / totalRev : 0)} · ${fmtInt(b.orders)} orders`,
+            items={data.byBranch.slice(0, 10).map((b) => ({
+              label: b.branch,
+              value: b.revenueExVat,
+              sublabel: `${fmtPct(totalRev > 0 ? b.revenueExVat / totalRev : 0)} · ${fmtInt(b.orders)} orders`,
             }))}
             formatValue={(v) => fmtCompactUsd(v)}
           />
@@ -228,13 +220,13 @@ export function BranchesView({ data }: { data: HistoricalDashboardData }) {
 
         <div className="card">
           <div className="card-head">
-            <h3 className="card-title">Channel Performance</h3>
+            <h3 className="card-title">Channel Performance (MTD)</h3>
             <span className="card-hint">Revenue &amp; order share</span>
           </div>
           <HorizontalBars
-            items={channels.map((c) => ({
-              label: CHANNEL_LABEL[c.code] || c.code,
-              value: c.rev,
+            items={data.byChannel.map((c) => ({
+              label: CHANNEL_LABEL[c.channel] || c.channel,
+              value: c.revenueExVat,
               sublabel: `${fmtInt(c.orders)} orders`,
             }))}
             formatValue={(v) => fmtCompactUsd(v)}
@@ -244,7 +236,7 @@ export function BranchesView({ data }: { data: HistoricalDashboardData }) {
 
       <div className="card">
         <div className="card-head">
-          <h3 className="card-title">All Branches</h3>
+          <h3 className="card-title">All Active Branches ({branches.length})</h3>
         </div>
         <div className="table-wrap">
           <table className="minimal">
@@ -260,15 +252,13 @@ export function BranchesView({ data }: { data: HistoricalDashboardData }) {
             </thead>
             <tbody>
               {branches.map((b) => (
-                <tr key={b.code}>
-                  <td style={{ fontWeight: 500 }}>
-                    {b.code} <span style={{ color: 'var(--text-muted)', fontWeight: 400 }}>· {b.name}</span>
-                  </td>
+                <tr key={b.branch}>
+                  <td style={{ fontWeight: 500 }}>{b.branch}</td>
                   <td className="r num">{fmtInt(b.orders)}</td>
-                  <td className="r num" style={{ fontWeight: 500 }}>{fmtUsd(b.rev)}</td>
-                  <td className="r num">{fmtPct(totalRev > 0 ? b.rev / totalRev : 0)}</td>
-                  <td className="r num">{fmtUsd(b.orders > 0 ? b.rev / b.orders : 0)}</td>
-                  <td className="r num">{fmtKg(b.kg)}</td>
+                  <td className="r num" style={{ fontWeight: 500 }}>{fmtUsd(b.revenueExVat)}</td>
+                  <td className="r num">{fmtPct(totalRev > 0 ? b.revenueExVat / totalRev : 0)}</td>
+                  <td className="r num">{fmtUsd(b.orders > 0 ? b.revenueExVat / b.orders : 0)}</td>
+                  <td className="r num">{fmtKg(b.weightKg)}</td>
                 </tr>
               ))}
             </tbody>
@@ -279,181 +269,212 @@ export function BranchesView({ data }: { data: HistoricalDashboardData }) {
   );
 }
 
-export function ServicesView({ data }: { data: HistoricalDashboardData }) {
-  const { byTier, bySvc } = useMemo(() => {
-    const tiers = (data.meta.tier_label || ['≤3 kg', '3–5 kg', '5–30 kg', '30–50 kg', '>50 kg']).map(
-      (label) => ({ label, n: 0, kg: 0, ct: 0, cb: 0, cd: 0, lp: 0 }),
-    );
-    const svcs = ['CCN', 'CHK', 'CLT', 'CNT'].map((label) => ({
-      label,
-      n: 0,
-      kg: 0,
-      ct: 0,
-      cb: 0,
-      cd: 0,
-      lp: 0,
-    }));
-
-    const NM = data.months.length;
-    for (const r of data.pft) {
-      if (r[0] >= NM) continue; // skip cut copies
-      const s = svcs[r[3]];
-      const t = tiers[r[4]];
-      for (const bucket of [s, t]) {
-        if (!bucket) continue;
-        bucket.n += r[5];
-        bucket.kg += r[7];
-        bucket.cb += r[8];
-        bucket.cd += r[10];
-        bucket.ct += r[11];
-        bucket.lp += r[16];
-      }
-    }
-    return { byTier: tiers, bySvc: svcs };
-  }, [data]);
+export function ServicesView({ data }: { data: TodayExportResponse }) {
+  const tiers = data.byWeightTier ?? [];
+  const svcs = data.byService ?? [];
 
   return (
     <>
       <div className="page-head">
         <div>
-          <h1 className="page-title">Services &amp; Pricing</h1>
-          <p className="page-desc">Unit price, weight tiers, and effective discount vs list price</p>
+          <h1 className="page-title">Services &amp; Weight Tiers</h1>
+          <p className="page-desc">
+            Month-to-Date ({data.fromDate || data.exportDate} → {data.exportDate}) · Unit price, weight tiers, and discount rate
+          </p>
         </div>
       </div>
 
       <div className="two-col">
         <div className="card">
           <div className="card-head">
-            <h3 className="card-title">By Weight Tier</h3>
+            <h3 className="card-title">By Weight Tier (MTD)</h3>
             <span className="card-hint">Revenue &amp; unit price</span>
           </div>
-          <HorizontalBars
-            accentFirst
-            items={byTier.map((t) => ({
-              label: t.label,
-              value: t.ct,
-              sublabel: `${fmtInt(t.n)} orders · ${fmtUsd(t.n > 0 ? t.ct / t.n : 0)}/order`,
-            }))}
-            formatValue={(v) => fmtCompactUsd(v)}
-          />
+          {tiers.length > 0 ? (
+            <HorizontalBars
+              accentFirst
+              items={tiers.map((t) => ({
+                label: t.tier,
+                value: t.revenueExVat,
+                sublabel: `${fmtInt(t.orders)} orders · ${fmtUsd(t.orders > 0 ? t.revenueExVat / t.orders : 0)}/order`,
+              }))}
+              formatValue={(v) => fmtCompactUsd(v)}
+            />
+          ) : (
+            <div style={{ color: 'var(--text-muted)', fontSize: 13 }}>Click Sync Now to populate weight tiers.</div>
+          )}
         </div>
 
         <div className="card">
           <div className="card-head">
-            <h3 className="card-title">By Delivery Service</h3>
-            <span className="card-hint">CCN · CHK · CLT · CNT</span>
+            <h3 className="card-title">By Delivery Service (MTD)</h3>
+            <span className="card-hint">Base service breakdown</span>
           </div>
           <HorizontalBars
-            items={bySvc.map((s) => ({
-              label: s.label,
-              value: s.ct,
-              sublabel: `${fmtInt(s.n)} orders · disc ${fmtPct(s.lp > 0 ? 1 - (s.cb - s.cd) / s.lp : 0)}`,
+            items={svcs.map((s) => ({
+              label: s.service,
+              value: s.revenueExVat,
+              sublabel: `${fmtInt(s.orders)} orders · ${fmtKg(s.weightKg)}`,
             }))}
             formatValue={(v) => fmtCompactUsd(v)}
           />
         </div>
       </div>
 
-      <div className="card">
-        <div className="card-head">
-          <h3 className="card-title">Pricing &amp; Discount Matrix</h3>
-        </div>
-        <div className="table-wrap">
-          <table className="minimal">
-            <thead>
-              <tr>
-                <th>Weight Tier</th>
-                <th className="r">Orders</th>
-                <th className="r">Revenue (ex-VAT)</th>
-                <th className="r">Price / Order</th>
-                <th className="r">Price / kg</th>
-                <th className="r">Discount Rate</th>
-              </tr>
-            </thead>
-            <tbody>
-              {byTier.map((t) => (
-                <tr key={t.label}>
-                  <td style={{ fontWeight: 500 }}>{t.label}</td>
-                  <td className="r num">{fmtInt(t.n)}</td>
-                  <td className="r num" style={{ fontWeight: 500 }}>{fmtUsd(t.ct)}</td>
-                  <td className="r num">{fmtUsd(t.n > 0 ? t.ct / t.n : 0)}</td>
-                  <td className="r num">{fmtUsd(t.kg > 0 ? t.ct / t.kg : 0, 3)}</td>
-                  <td className="r num">{fmtPct(t.lp > 0 ? 1 - (t.cb - t.cd) / t.lp : 0)}</td>
+      {tiers.length > 0 && (
+        <div className="card">
+          <div className="card-head">
+            <h3 className="card-title">Weight Tier Pricing &amp; Discount Matrix (MTD)</h3>
+          </div>
+          <div className="table-wrap">
+            <table className="minimal">
+              <thead>
+                <tr>
+                  <th>Weight Tier</th>
+                  <th className="r">Orders</th>
+                  <th className="r">Revenue (ex-VAT)</th>
+                  <th className="r">Price / Order</th>
+                  <th className="r">Price / kg</th>
+                  <th className="r">Discount Rate</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {tiers.map((t) => {
+                  const gross = t.baseFee + t.vasFee;
+                  const discRate = gross > 0 ? t.discount / gross : 0;
+                  return (
+                    <tr key={t.tier}>
+                      <td style={{ fontWeight: 500 }}>{t.tier}</td>
+                      <td className="r num">{fmtInt(t.orders)}</td>
+                      <td className="r num" style={{ fontWeight: 500 }}>{fmtUsd(t.revenueExVat)}</td>
+                      <td className="r num">{fmtUsd(t.orders > 0 ? t.revenueExVat / t.orders : 0)}</td>
+                      <td className="r num">{fmtUsd(t.weightKg > 0 ? t.revenueExVat / t.weightKg : 0, 3)}</td>
+                      <td className="r num">{fmtPct(discRate)}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
         </div>
-      </div>
+      )}
     </>
   );
 }
 
-export function CustomersView({ data }: { data: HistoricalDashboardData }) {
+export function CustomersView({ data }: { data: TodayExportResponse }) {
+  const [subTab, setSubTab] = useState<'top' | 'new'>('top');
   const [search, setSearch] = useState('');
 
   const topCustomers = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return data.top
-      .map((r) => ({
-        id: r[0],
-        phone: r[1],
-        name: r[2],
-        branch: data.br[r[3]]?.c || 'OTH',
-        orders: r[5],
-        rev: r[6],
-      }))
+    return (data.topCustomers ?? []).filter((c) => {
+      if (!q) return true;
+      return c.customer.toLowerCase().includes(q) || c.branch.toLowerCase().includes(q);
+    });
+  }, [data.topCustomers, search]);
+
+  const newCustomers = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return data.newCustomers
       .filter((c) => {
         if (!q) return true;
         return (
-          c.name.toLowerCase().includes(q) ||
-          c.phone.toLowerCase().includes(q) ||
-          c.branch.toLowerCase().includes(q)
+          c.customerId.toLowerCase().includes(q) ||
+          c.customerName.toLowerCase().includes(q) ||
+          c.owningBranch.toLowerCase().includes(q) ||
+          c.phoneNumber.toLowerCase().includes(q)
         );
       })
-      .sort((a, b) => b.rev - a.rev)
-      .slice(0, 60);
-  }, [data, search]);
+      .slice(0, 120);
+  }, [data.newCustomers, search]);
 
   return (
     <>
       <div className="page-head">
         <div>
-          <h1 className="page-title">Top Customers</h1>
-          <p className="page-desc">Highest-revenue accounts across the dashboard period</p>
+          <h1 className="page-title">Customers (MTD)</h1>
+          <p className="page-desc">
+            {data.fromDate || data.exportDate} → {data.exportDate} · {fmtInt(data.summary.newCustomersInMonth)} new customers ({fmtInt(data.summary.newCustomersToday)} today)
+          </p>
         </div>
-        <input
-          className="input"
-          placeholder="Search customer, phone, branch..."
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-        />
+        <div className="table-tools">
+          <div className="nav-tabs">
+            <button
+              className={`nav-tab${subTab === 'top' ? ' active' : ''}`}
+              onClick={() => setSubTab('top')}
+            >
+              Top Accounts ({topCustomers.length})
+            </button>
+            <button
+              className={`nav-tab${subTab === 'new' ? ' active' : ''}`}
+              onClick={() => setSubTab('new')}
+            >
+              New Customers ({fmtInt(data.summary.newCustomersInMonth)})
+            </button>
+          </div>
+          <input
+            className="input"
+            placeholder="Search customer, phone, branch..."
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+          />
+        </div>
       </div>
 
       <div className="card">
         <div className="table-wrap">
-          <table className="minimal">
-            <thead>
-              <tr>
-                <th>#</th>
-                <th>Customer</th>
-                <th>Phone</th>
-                <th>Branch</th>
-                <th className="r">Revenue (ex-VAT)</th>
-              </tr>
-            </thead>
-            <tbody>
-              {topCustomers.map((c, idx) => (
-                <tr key={`${c.id}-${idx}`}>
-                  <td className="num" style={{ color: 'var(--text-muted)' }}>{idx + 1}</td>
-                  <td style={{ fontWeight: 500 }}>{c.name || '–'}</td>
-                  <td className="num" style={{ color: 'var(--text-muted)' }}>{c.phone}</td>
-                  <td><span className="tag">{c.branch}</span></td>
-                  <td className="r num" style={{ fontWeight: 500 }}>{fmtUsd(c.rev)}</td>
+          {subTab === 'top' ? (
+            <table className="minimal">
+              <thead>
+                <tr>
+                  <th>#</th>
+                  <th>Customer</th>
+                  <th>Branch</th>
+                  <th className="r">Orders</th>
+                  <th className="r">Weight</th>
+                  <th className="r">Revenue (ex-VAT)</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {topCustomers.map((c, idx) => (
+                  <tr key={`${c.customer}-${idx}`}>
+                    <td className="num" style={{ color: 'var(--text-muted)' }}>{idx + 1}</td>
+                    <td style={{ fontWeight: 500 }}>{c.customer}</td>
+                    <td><span className="tag">{c.branch}</span></td>
+                    <td className="r num">{fmtInt(c.orders)}</td>
+                    <td className="r num">{fmtKg(c.weightKg)}</td>
+                    <td className="r num" style={{ fontWeight: 500 }}>{fmtUsd(c.revenueExVat)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          ) : (
+            <table className="minimal">
+              <thead>
+                <tr>
+                  <th>Date</th>
+                  <th>Customer ID</th>
+                  <th>Name</th>
+                  <th>Branch</th>
+                  <th>Phone</th>
+                  <th className="r">Rev (ex-VAT)</th>
+                </tr>
+              </thead>
+              <tbody>
+                {newCustomers.map((c) => (
+                  <tr key={c.customerId}>
+                    <td className="num" style={{ color: 'var(--text-muted)' }}>{c.revenueDate || '–'}</td>
+                    <td className="num" style={{ fontWeight: 500 }}>{c.customerId}</td>
+                    <td>{c.customerName || '–'}</td>
+                    <td><span className="tag">{c.owningBranch}</span></td>
+                    <td className="num" style={{ color: 'var(--text-muted)' }}>{c.phoneNumber || '–'}</td>
+                    <td className="r num" style={{ fontWeight: 500 }}>{fmtUsd(c.totalRevenueExVat)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
         </div>
       </div>
     </>

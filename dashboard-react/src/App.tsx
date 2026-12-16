@@ -1,10 +1,8 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { RefreshCw } from 'lucide-react';
 import {
-  fetchHistoricalData,
   fetchTodayExport,
   triggerTodaySync,
-  type DashboardDataResponse,
   type TodayExportResponse,
 } from './api';
 import { TodayLiveView } from './views/TodayLiveView';
@@ -18,8 +16,8 @@ import {
 type TabId = 'today' | 'overview' | 'branches' | 'services' | 'customers';
 
 const TABS: Array<{ id: TabId; label: string }> = [
-  { id: 'today', label: 'Today Live' },
   { id: 'overview', label: 'Overview' },
+  { id: 'today', label: 'Live Records' },
   { id: 'branches', label: 'Branches' },
   { id: 'services', label: 'Services' },
   { id: 'customers', label: 'Customers' },
@@ -28,7 +26,6 @@ const TABS: Array<{ id: TabId; label: string }> = [
 export default function App() {
   const [tab, setTab] = useState<TabId>('overview');
   const [todayData, setTodayData] = useState<TodayExportResponse | null>(null);
-  const [histData, setHistData] = useState<DashboardDataResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [syncing, setSyncing] = useState(false);
   const [error, setError] = useState('');
@@ -38,28 +35,11 @@ export default function App() {
     setLoading(true);
     setError('');
     try {
-      const [todayRes, histRes] = await Promise.allSettled([
-        fetchTodayExport(),
-        fetchHistoricalData(),
-      ]);
-
-      if (todayRes.status === 'fulfilled') {
-        setTodayData(todayRes.value);
-      } else {
-        setTodayData(null);
-      }
-
-      if (histRes.status === 'fulfilled') {
-        setHistData(histRes.value);
-      } else {
-        setHistData(null);
-      }
-
-      if (todayRes.status === 'rejected' && histRes.status === 'rejected') {
-        throw todayRes.reason;
-      }
+      const res = await fetchTodayExport();
+      setTodayData(res);
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Failed to connect to API server.');
+      setTodayData(null);
+      setError(e instanceof Error ? e.message : 'Failed to load Month-to-Date data.');
     } finally {
       setLoading(false);
     }
@@ -96,7 +76,7 @@ export default function App() {
             <span className="brand-sub">
               {todayData?.fromDate
                 ? `${todayData.fromDate} → ${todayData.exportDate}`
-                : todayData?.exportDate || histData?.snapshotDate || 'Analytics'}
+                : todayData?.exportDate || 'Analytics'}
             </span>
           </div>
 
@@ -129,33 +109,21 @@ export default function App() {
         {error && <div className="banner-err">{error}</div>}
         {notice && <div className="banner-ok">{notice}</div>}
 
-        {loading && !todayData && !histData ? (
+        {loading && !todayData ? (
           <div className="card" style={{ textAlign: 'center', padding: 48, color: 'var(--text-muted)' }}>
             Loading dashboard data...
           </div>
+        ) : !todayData ? (
+          <div className="card" style={{ padding: 36, textAlign: 'center', color: 'var(--text-muted)' }}>
+            No Month-to-Date export loaded yet. Click <strong>Sync Now</strong> to pull from Metfone Express.
+          </div>
         ) : (
           <>
-            {tab === 'today' &&
-              (todayData ? (
-                <TodayLiveView data={todayData} />
-              ) : (
-                <div className="card" style={{ padding: 36, textAlign: 'center', color: 'var(--text-muted)' }}>
-                  No Month-to-Date export loaded yet. Click <strong>Sync Now</strong> to pull from Metfone Express.
-                </div>
-              ))}
-
-            {tab === 'overview' &&
-              (todayData ? (
-                <OverviewView data={todayData} />
-              ) : (
-                <div className="card" style={{ padding: 36, textAlign: 'center', color: 'var(--text-muted)' }}>
-                  No Month-to-Date export loaded yet. Click <strong>Sync Now</strong> to pull from Metfone Express.
-                </div>
-              ))}
-
-            {tab === 'branches' && histData && <BranchesView data={histData.data} />}
-            {tab === 'services' && histData && <ServicesView data={histData.data} />}
-            {tab === 'customers' && histData && <CustomersView data={histData.data} />}
+            {tab === 'overview' && <OverviewView data={todayData} />}
+            {tab === 'today' && <TodayLiveView data={todayData} />}
+            {tab === 'branches' && <BranchesView data={todayData} />}
+            {tab === 'services' && <ServicesView data={todayData} />}
+            {tab === 'customers' && <CustomersView data={todayData} />}
           </>
         )}
       </main>

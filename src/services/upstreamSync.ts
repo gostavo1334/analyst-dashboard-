@@ -126,6 +126,8 @@ export async function syncTodayFromUpstream(opts: {
     byBranch: pickup.byBranch,
     byChannel: pickup.byChannel,
     byService: pickup.byService,
+    byWeightTier: pickup.byWeightTier,
+    topCustomers: pickup.topCustomers,
     orders: pickup.recentOrders,
     newCustomers: newCust.monthCustomers,
   };
