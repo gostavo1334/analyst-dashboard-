@@ -77,7 +77,6 @@ const liveLoaderHtml = `
   <span id="mfe-live-status">Live</span>
   <span id="mfe-live-countdown" style="opacity:.85;font-variant-numeric:tabular-nums"></span>
   <button id="mfe-live-sync-btn" title="Pull latest Pickup, Delivery & New Customers from Metfone Express">Sync Now</button>
-  <a href="/simple" title="Open minimalist Pickup/Delivery summary view">Simple View</a>
 </div>
 `;
 

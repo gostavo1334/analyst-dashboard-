@@ -1,20 +1,14 @@
-# Stage 1: Build React Dashboard
-FROM node:22-alpine AS frontend-build
-WORKDIR /app/dashboard-react
-COPY dashboard-react/package*.json ./
-RUN npm ci
-COPY dashboard-react/ ./
-RUN npm run build
-
-# Stage 2: Build TypeScript Backend
+# Stage 1: Build TypeScript Backend & Live Dashboard HTML
 FROM node:22-alpine AS backend-build
 WORKDIR /app
 COPY package*.json tsconfig.json ./
 RUN npm ci
 COPY src/ ./src/
-RUN npx tsc
+COPY scripts/ ./scripts/
+COPY *.html ./
+RUN npm run build
 
-# Stage 3: Production Runtime
+# Stage 2: Production Runtime
 FROM node:22-alpine AS runtime
 WORKDIR /app
 ENV NODE_ENV=production
@@ -25,7 +19,8 @@ COPY package*.json ./
 RUN npm ci --omit=dev
 
 COPY --from=backend-build /app/dist ./dist
-COPY --from=frontend-build /app/dashboard-react/dist ./dashboard-react/dist
+COPY --from=backend-build /app/public ./public
+COPY --from=backend-build /app/*.html ./
 
 RUN mkdir -p /app/data/auth /app/data/snapshots /app/data/exports
 

@@ -52,21 +52,8 @@ app.get('/', (_req, res) => {
     res.sendFile(liveHtml);
     return;
   }
-  if (fs.existsSync(config.reactDistDir)) {
-    res.sendFile(path.join(config.reactDistDir, 'index.html'));
-    return;
-  }
   res.status(404).send('Dashboard frontend not built yet.');
 });
-
-// Optional minimalist React dashboard (Pickup / Delivery live summary) at /simple
-if (fs.existsSync(config.reactDistDir)) {
-  app.use('/simple', express.static(config.reactDistDir));
-  app.use('/assets', express.static(path.join(config.reactDistDir, 'assets')));
-  app.get('/simple/*', (_req, res) => {
-    res.sendFile(path.join(config.reactDistDir, 'index.html'));
-  });
-}
 
 // Static assets under public/
 app.use(express.static(config.publicDir));
