@@ -12,7 +12,7 @@ export interface SchedulerStatus {
     exportDate: string;
     orders: number;
     newCustomersToday: number;
-    savedExcelFiles: { pickupRevenue: string; newCustomers: string };
+    savedExcelFiles: { pickupRevenue: string; deliveryRevenue: string; newCustomers: string };
     deletedExcelFiles: string[];
     deletedSnapshots: string[];
   } | null;
@@ -52,7 +52,7 @@ export async function runScheduledSync(trigger: 'startup' | 'interval' | 'manual
     console.log(
       `[scheduler:${trigger}] Exported ${res.exportDate}: ${res.summary.orders} orders, ` +
         `${res.summary.newCustomersToday} new customers. ` +
-        `Excel saved: ${res.savedExcelFiles.pickupRevenue}, ${res.savedExcelFiles.newCustomers}. ` +
+        `Excel saved: ${res.savedExcelFiles.pickupRevenue}, ${res.savedExcelFiles.deliveryRevenue}, ${res.savedExcelFiles.newCustomers}. ` +
         `Old Excel deleted: ${res.deletedExcelFiles.length}.`,
     );
   } catch (err) {
@@ -80,7 +80,7 @@ export function resetNextRunTimer(): void {
 export function recordManualSyncSuccess(res: {
   exportDate: string;
   summary: { orders: number; newCustomersToday: number };
-  savedExcelFiles: { pickupRevenue: string; newCustomers: string };
+  savedExcelFiles: { pickupRevenue: string; deliveryRevenue: string; newCustomers: string };
   deletedExcelFiles: string[];
   deletedSnapshots: string[];
 }): void {

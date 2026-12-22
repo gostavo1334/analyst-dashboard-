@@ -5,10 +5,12 @@ import type { DashboardData } from '../types.js';
 import { getTodayDate } from '../utils/date.js';
 
 export function findSourceHtmlPath(): string | null {
-  const entries = fs.readdirSync(config.rootDir);
-  const match = entries.find(
-    (f) => f.endsWith('.html') && f.toLowerCase().includes('dashboard'),
-  );
+  const entries = fs
+    .readdirSync(config.rootDir)
+    .filter((f) => f.endsWith('.html') && f.toLowerCase().includes('dashboard'))
+    .sort()
+    .reverse();
+  const match = entries[0];
   return match ? path.join(config.rootDir, match) : null;
 }
 

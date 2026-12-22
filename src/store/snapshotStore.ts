@@ -148,16 +148,18 @@ export const snapshotStore = {
     fromDate?: string;
     exportDate: string;
     pickupRevenueBuffer: Buffer;
+    deliveryRevenueBuffer: Buffer;
     newCustomersBuffer: Buffer;
   }): {
-    savedFiles: { pickupRevenue: string; newCustomers: string };
-    savedPaths: { pickupRevenue: string; newCustomers: string };
+    savedFiles: { pickupRevenue: string; deliveryRevenue: string; newCustomers: string };
+    savedPaths: { pickupRevenue: string; deliveryRevenue: string; newCustomers: string };
     deletedFiles: string[];
   } {
     ensureDir();
     const tag = makeTimestampTag();
     const rangeTag = params.fromDate ? `${params.fromDate}_to_${params.exportDate}` : params.exportDate;
     const pickupName = `pickup-revenue-${rangeTag}_${tag}.xlsx`;
+    const deliveryName = `delivery-revenue-${rangeTag}_${tag}.xlsx`;
     const newCustName = `new-customers-${rangeTag}_${tag}.xlsx`;
 
     const existing = fs
@@ -166,14 +168,17 @@ export const snapshotStore = {
 
     // Write new files atomically first so we never lose data if a write fails
     const pickupPath = path.join(config.exportsDir, pickupName);
+    const deliveryPath = path.join(config.exportsDir, deliveryName);
     const newCustPath = path.join(config.exportsDir, newCustName);
     fs.writeFileSync(`${pickupPath}.tmp`, params.pickupRevenueBuffer);
     fs.renameSync(`${pickupPath}.tmp`, pickupPath);
+    fs.writeFileSync(`${deliveryPath}.tmp`, params.deliveryRevenueBuffer);
+    fs.renameSync(`${deliveryPath}.tmp`, deliveryPath);
     fs.writeFileSync(`${newCustPath}.tmp`, params.newCustomersBuffer);
     fs.renameSync(`${newCustPath}.tmp`, newCustPath);
 
     // Delete all old .xlsx files
-    const keep = new Set([pickupName, newCustName]);
+    const keep = new Set([pickupName, deliveryName, newCustName]);
     const deletedFiles: string[] = [];
     for (const oldFile of existing) {
       if (keep.has(oldFile)) continue;
@@ -186,14 +191,15 @@ export const snapshotStore = {
     }
 
     return {
-      savedFiles: { pickupRevenue: pickupName, newCustomers: newCustName },
-      savedPaths: { pickupRevenue: pickupPath, newCustomers: newCustPath },
+      savedFiles: { pickupRevenue: pickupName, deliveryRevenue: deliveryName, newCustomers: newCustName },
+      savedPaths: { pickupRevenue: pickupPath, deliveryRevenue: deliveryPath, newCustomers: newCustPath },
       deletedFiles,
     };
   },
 
   getLatestExcelFiles(): {
     pickupRevenue: { file: string; fullPath: string; sizeBytes: number } | null;
+    deliveryRevenue: { file: string; fullPath: string; sizeBytes: number } | null;
     newCustomers: { file: string; fullPath: string; sizeBytes: number } | null;
   } {
     ensureDir();
@@ -212,6 +218,7 @@ export const snapshotStore = {
 
     return {
       pickupRevenue: findOne('pickup-revenue-'),
+      deliveryRevenue: findOne('delivery-revenue-'),
       newCustomers: findOne('new-customers-'),
     };
   },
@@ -222,6 +229,7 @@ export const snapshotStore = {
     storedFiles: Array<{ date: string; file: string; sizeBytes: number }>;
     excelFiles: {
       pickupRevenue: { file: string; sizeBytes: number } | null;
+      deliveryRevenue: { file: string; sizeBytes: number } | null;
       newCustomers: { file: string; sizeBytes: number } | null;
     };
   } {
@@ -238,6 +246,9 @@ export const snapshotStore = {
       excelFiles: {
         pickupRevenue: excel.pickupRevenue
           ? { file: excel.pickupRevenue.file, sizeBytes: excel.pickupRevenue.sizeBytes }
+          : null,
+        deliveryRevenue: excel.deliveryRevenue
+          ? { file: excel.deliveryRevenue.file, sizeBytes: excel.deliveryRevenue.sizeBytes }
           : null,
         newCustomers: excel.newCustomers
           ? { file: excel.newCustomers.file, sizeBytes: excel.newCustomers.sizeBytes }

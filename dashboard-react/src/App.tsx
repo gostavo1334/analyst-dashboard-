@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Clock, RefreshCw } from 'lucide-react';
 import {
   fetchSchedulerStatus,
@@ -34,6 +34,7 @@ function formatCountdown(ms: number): string {
 
 export default function App() {
   const [tab, setTab] = useState<TabId>('overview');
+  const [revenueMode, setRevenueMode] = useState<'pickup' | 'delivery'>('pickup');
   const [todayData, setTodayData] = useState<TodayExportResponse | null>(null);
   const [scheduler, setScheduler] = useState<SchedulerInfo | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -105,6 +106,30 @@ export default function App() {
     }
   };
 
+  const activeData = useMemo<TodayExportResponse | null>(() => {
+    if (!todayData) return null;
+    if (revenueMode === 'delivery' && todayData.deliveryRevenue) {
+      const d = todayData.deliveryRevenue;
+      return {
+        ...todayData,
+        summary: {
+          ...d.summary,
+          newCustomersToday: todayData.summary.newCustomersToday,
+          newCustomersInMonth: todayData.summary.newCustomersInMonth,
+          newCustomersRevenueExVat: todayData.summary.newCustomersRevenueExVat,
+        },
+        byDay: d.byDay,
+        byBranch: d.byBranch,
+        byChannel: d.byChannel,
+        byService: d.byService,
+        byWeightTier: d.byWeightTier,
+        topCustomers: d.topCustomers,
+        orders: d.orders,
+      };
+    }
+    return todayData;
+  }, [todayData, revenueMode]);
+
   const remainingMs = scheduler?.nextRunAt
     ? new Date(scheduler.nextRunAt).getTime() - nowMs
     : null;
@@ -144,6 +169,22 @@ export default function App() {
           </nav>
 
           <div className="actions">
+            {todayData?.deliveryRevenue && (
+              <div className="nav-tabs" role="group" aria-label="Revenue type">
+                <button
+                  className={`nav-tab${revenueMode === 'pickup' ? ' active' : ''}`}
+                  onClick={() => setRevenueMode('pickup')}
+                >
+                  Pickup
+                </button>
+                <button
+                  className={`nav-tab${revenueMode === 'delivery' ? ' active' : ''}`}
+                  onClick={() => setRevenueMode('delivery')}
+                >
+                  Delivery
+                </button>
+              </div>
+            )}
             {countdownText && (
               <span
                 className="pill-badge num"
@@ -177,17 +218,17 @@ export default function App() {
           <div className="card" style={{ textAlign: 'center', padding: 48, color: 'var(--text-muted)' }}>
             Loading dashboard data...
           </div>
-        ) : !todayData ? (
+        ) : !activeData ? (
           <div className="card" style={{ padding: 36, textAlign: 'center', color: 'var(--text-muted)' }}>
             No Month-to-Date export loaded yet. Click <strong>Sync Now</strong> to pull from Metfone Express.
           </div>
         ) : (
           <>
-            {tab === 'overview' && <OverviewView data={todayData} />}
-            {tab === 'today' && <TodayLiveView data={todayData} />}
-            {tab === 'branches' && <BranchesView data={todayData} />}
-            {tab === 'services' && <ServicesView data={todayData} />}
-            {tab === 'customers' && <CustomersView data={todayData} />}
+            {tab === 'overview' && <OverviewView data={activeData} />}
+            {tab === 'today' && <TodayLiveView data={activeData} />}
+            {tab === 'branches' && <BranchesView data={activeData} />}
+            {tab === 'services' && <ServicesView data={activeData} />}
+            {tab === 'customers' && <CustomersView data={activeData} />}
           </>
         )}
       </main>

@@ -45,33 +45,31 @@ app.use('/api/dashboard', dashboardRouter);
 // Same-origin BFF routes for the built-in React dashboard (no API key in browser)
 app.use('/ui-api', uiApiRouter);
 
-// Legacy single-file HTML dashboard (optional, still accessible at /legacy)
-app.get('/legacy', (_req, res) => {
+// Serve the comprehensive Metfone Express Business Dashboard at /
+app.get('/', (_req, res) => {
   const liveHtml = path.join(config.publicDir, 'dashboard.html');
   if (fs.existsSync(liveHtml)) {
     res.sendFile(liveHtml);
     return;
   }
-  res.status(404).send('Legacy HTML dashboard not built.');
+  if (fs.existsSync(config.reactDistDir)) {
+    res.sendFile(path.join(config.reactDistDir, 'index.html'));
+    return;
+  }
+  res.status(404).send('Dashboard frontend not built yet.');
 });
 
-// Serve the built React dashboard at /
+// Optional minimalist React dashboard (Pickup / Delivery live summary) at /simple
 if (fs.existsSync(config.reactDistDir)) {
-  app.use(express.static(config.reactDistDir));
-  app.get('*', (_req, res) => {
+  app.use('/simple', express.static(config.reactDistDir));
+  app.use('/assets', express.static(path.join(config.reactDistDir, 'assets')));
+  app.get('/simple/*', (_req, res) => {
     res.sendFile(path.join(config.reactDistDir, 'index.html'));
   });
-} else {
-  app.use(express.static(config.publicDir));
-  app.get('/', (_req, res) => {
-    const liveHtml = path.join(config.publicDir, 'dashboard.html');
-    if (fs.existsSync(liveHtml)) {
-      res.sendFile(liveHtml);
-      return;
-    }
-    res.status(404).send('Dashboard frontend not built yet.');
-  });
 }
+
+// Static assets under public/
+app.use(express.static(config.publicDir));
 
 // Sync INITIAL_BEARER_TOKEN from Railway env var into encrypted store on boot
 if (config.initialBearerToken) {

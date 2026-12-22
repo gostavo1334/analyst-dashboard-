@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { snapshotStore } from '../store/snapshotStore.js';
 import { syncTodayFromUpstream } from '../services/upstreamSync.js';
 import { getSchedulerStatus, recordManualSyncSuccess } from '../services/scheduler.js';
+import { getMergedDashboardData } from '../services/dashboardDataMerger.js';
 
 /**
  * Same-origin Backend-for-Frontend (BFF) routes for the built-in React dashboard.
@@ -41,6 +42,13 @@ uiApiRouter.get('/export/today', (req, res) => {
     byService: daily.byService,
     byWeightTier: daily.byWeightTier ?? [],
     topCustomers: daily.topCustomers ?? [],
+    ...(daily.deliveryRevenue
+      ? {
+          deliveryRevenue: includeRows
+            ? daily.deliveryRevenue
+            : { ...daily.deliveryRevenue, orders: [] },
+        }
+      : {}),
     ...(includeRows ? { orders: daily.orders, newCustomers: daily.newCustomers } : {}),
   });
 });
@@ -60,6 +68,27 @@ uiApiRouter.get('/data', (_req, res) => {
     source: snapshot.source,
     data: snapshot.data,
   });
+});
+
+uiApiRouter.get('/full-data', async (_req, res) => {
+  try {
+    const merged = await getMergedDashboardData();
+    res.json({
+      live: {
+        merged: merged.merged,
+        partial: merged.partial,
+        asof: merged.asof,
+        addedDays: merged.addedDays,
+        addedOrders: merged.addedOrders,
+        addedDeliveryAgentOrders: merged.addedDeliveryAgentOrders,
+      },
+      scheduler: getSchedulerStatus(),
+      data: merged.data,
+    });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Failed to load full dashboard data.';
+    res.status(500).json({ error: 'FullDataError', message });
+  }
 });
 
 uiApiRouter.post('/sync', async (_req, res) => {

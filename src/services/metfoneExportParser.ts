@@ -52,6 +52,43 @@ export interface ParsedNewCustomer {
   classification: string;
 }
 
+export interface ParsedRevenueDataset {
+  summary: {
+    orders: number;
+    ordersToday: number;
+    revenueInclVat: number;
+    revenueExVat: number;
+    revenueTodayExVat: number;
+    baseFee: number;
+    vasFee: number;
+    discount: number;
+    codOrders: number;
+    codAmount: number;
+    weightKg: number;
+  };
+  byDay: Array<{ date: string; orders: number; revenueExVat: number; weightKg: number }>;
+  byBranch: Array<{ branch: string; orders: number; revenueExVat: number; weightKg: number }>;
+  byChannel: Array<{ channel: string; orders: number; revenueExVat: number }>;
+  byService: Array<{ service: string; orders: number; revenueExVat: number; weightKg: number }>;
+  byWeightTier?: Array<{
+    tier: string;
+    orders: number;
+    revenueExVat: number;
+    weightKg: number;
+    baseFee: number;
+    vasFee: number;
+    discount: number;
+  }>;
+  topCustomers?: Array<{
+    customer: string;
+    branch: string;
+    orders: number;
+    revenueExVat: number;
+    weightKg: number;
+  }>;
+  orders: ParsedPickupOrder[];
+}
+
 export interface DailyMetfoneExport {
   fromDate: string;
   exportDate: string;
@@ -60,6 +97,7 @@ export interface DailyMetfoneExport {
   vatFactor: number;
   sources: {
     pickupRevenueUrl: string;
+    deliveryRevenueUrl?: string;
     newCustomersUrl: string;
   };
   summary: {
@@ -99,6 +137,7 @@ export interface DailyMetfoneExport {
     weightKg: number;
   }>;
   orders: ParsedPickupOrder[];
+  deliveryRevenue?: ParsedRevenueDataset;
   newCustomers: ParsedNewCustomer[];
 }
 
@@ -277,10 +316,37 @@ function weightTierIndex(kg: number): number {
   return 4;
 }
 
+const BRANCH_ALIAS: Record<string, string> = {
+  TBK: 'CHA',
+  PAI: 'BAT',
+  KEP: 'KAM',
+};
+
+function normalizeBranchCode(rawBranch: string, fromSource: string): string {
+  if (fromSource.toUpperCase().includes('MEGA')) return 'MEC';
+  const up = (rawBranch || 'OTH').trim().toUpperCase();
+  if (up === 'MEC' || up === 'OTH') return 'MEC';
+  return BRANCH_ALIAS[up] || up;
+}
+
+function calcFinalWeightKg(actualWeightG: number, sizeCm: string): number {
+  const actualKg = actualWeightG / 1000;
+  if (!sizeCm) return actualKg;
+  const parts = sizeCm
+    .toLowerCase()
+    .split(/[x*×]/)
+    .map((p) => Number(p.trim()));
+  if (parts.length === 3 && parts.every((n) => Number.isFinite(n) && n > 0)) {
+    return Math.max(actualKg, (parts[0] * parts[1] * parts[2]) / 6000);
+  }
+  return actualKg;
+}
+
 export async function streamParsePickupRevenueXlsx(
   filePath: string,
   exportDate: string,
   vatFactor = 1.1,
+  branchMode: 'origin' | 'destination' = 'origin',
 ) {
   const dayMap = new Map<string, { date: string; orders: number; revenueExVat: number; weightKg: number }>();
   const branchMap = new Map<string, { branch: string; orders: number; revenueExVat: number; weightKg: number }>();
@@ -313,8 +379,17 @@ export async function streamParsePickupRevenueXlsx(
 
   const recentOrders: ParsedPickupOrder[] = [];
   let headerSeen = false;
+  let a1Checked = false;
+  const expectedA1 = branchMode === 'destination' ? 'DELIVERED ORDERS REPORT' : 'RECEIVED ORDERS REPORT';
 
   await streamXlsxRows(filePath, (vals) => {
+    if (!a1Checked) {
+      a1Checked = true;
+      const a1 = str(vals[1]).toUpperCase();
+      if (a1 && !a1.includes(expectedA1)) {
+        throw new Error(`SAI FILE: Expected "${expectedA1}" in cell A1, got "${str(vals[1])}".`);
+      }
+    }
     if (!headerSeen) {
       if (vals.some((v) => str(v).toUpperCase() === 'ORDER_NUMBER')) {
         headerSeen = true;
@@ -325,9 +400,14 @@ export async function streamParsePickupRevenueXlsx(
     const orderNumber = str(vals[2]);
     if (!orderNumber) return;
 
-    const originBranch = str(vals[4]) || 'OTH';
+    const fromSource = str(vals[22]);
+    const originBranch = normalizeBranchCode(str(vals[4]), fromSource);
     const originPost = str(vals[5]);
-    const channel = deriveChannel(originPost);
+    const destinationBranch = normalizeBranchCode(str(vals[6]), fromSource);
+    const destinationPost = str(vals[7]);
+    const activeBranch = branchMode === 'destination' ? destinationBranch : originBranch;
+    const activePost = branchMode === 'destination' ? destinationPost : originPost;
+    const channel = activeBranch === 'MEC' ? 'OT' : deriveChannel(activePost);
     const createdAt = str(vals[9]);
     const rowBase = num(vals[11]);
     const rowVas = num(vals[12]);
@@ -335,10 +415,11 @@ export async function streamParsePickupRevenueXlsx(
     const totalAmount = num(vals[14]);
     const rowCod = num(vals[15]);
     const actualWeightG = num(vals[16]);
+    const sizeCm = str(vals[17]);
     const baseService = str(vals[18]) || 'OTH';
 
     const revExVat = totalAmount / vatFactor;
-    const weightKg = actualWeightG / 1000;
+    const weightKg = calcFinalWeightKg(actualWeightG, sizeCm);
 
     totalOrders++;
     revenueInclVat += totalAmount;
@@ -364,11 +445,11 @@ export async function streamParsePickupRevenueXlsx(
       dayMap.set(orderDate, d);
     }
 
-    const br = branchMap.get(originBranch) || { branch: originBranch, orders: 0, revenueExVat: 0, weightKg: 0 };
+    const br = branchMap.get(activeBranch) || { branch: activeBranch, orders: 0, revenueExVat: 0, weightKg: 0 };
     br.orders++;
     br.revenueExVat += revExVat;
     br.weightKg += weightKg;
-    branchMap.set(originBranch, br);
+    branchMap.set(activeBranch, br);
 
     const ch = channelMap.get(channel) || { channel, orders: 0, revenueExVat: 0 };
     ch.orders++;
@@ -393,7 +474,7 @@ export async function streamParsePickupRevenueXlsx(
     if (custLabel) {
       const ce = custMap.get(custLabel) || {
         customer: custLabel,
-        branch: originBranch,
+        branch: activeBranch,
         orders: 0,
         revenueExVat: 0,
         weightKg: 0,

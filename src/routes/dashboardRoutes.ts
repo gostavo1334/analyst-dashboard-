@@ -107,6 +107,16 @@ dashboardRouter.get('/export/today', requireApiKey('export:today'), (req, res) =
       byService: daily.byService,
       byWeightTier: daily.byWeightTier ?? [],
       topCustomers: daily.topCustomers ?? [],
+      ...(daily.deliveryRevenue
+        ? {
+            deliveryRevenue: {
+              ...daily.deliveryRevenue,
+              ...(includeRows && (dataset === 'all' || dataset === 'orders')
+                ? { orders: daily.deliveryRevenue.orders }
+                : { orders: [] }),
+            },
+          }
+        : {}),
       ...(includeRows && (dataset === 'all' || dataset === 'orders') ? { orders: daily.orders } : {}),
       ...(includeRows && (dataset === 'all' || dataset === 'newCustomers')
         ? { newCustomers: daily.newCustomers }
@@ -186,6 +196,19 @@ dashboardRouter.get('/export/today/excel/pickup-revenue', requireApiKey('export:
   const excel = snapshotStore.getLatestExcelFiles().pickupRevenue;
   if (!excel) {
     res.status(404).json({ error: 'NoExcelFile', message: 'No pickup revenue Excel file exported yet.' });
+    return;
+  }
+  res.download(excel.fullPath, excel.file);
+});
+
+/**
+ * GET /api/dashboard/export/today/excel/delivery-revenue
+ * Downloads the latest exported Delivery Revenue .xlsx file.
+ */
+dashboardRouter.get('/export/today/excel/delivery-revenue', requireApiKey('export:today'), (_req, res) => {
+  const excel = snapshotStore.getLatestExcelFiles().deliveryRevenue;
+  if (!excel) {
+    res.status(404).json({ error: 'NoExcelFile', message: 'No delivery revenue Excel file exported yet.' });
     return;
   }
   res.download(excel.fullPath, excel.file);

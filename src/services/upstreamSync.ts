@@ -14,9 +14,10 @@ export interface SyncResult {
   exportDate: string;
   bearerTokenId: string;
   deletedSnapshots: string[];
-  savedExcelFiles: { pickupRevenue: string; newCustomers: string };
+  savedExcelFiles: { pickupRevenue: string; deliveryRevenue: string; newCustomers: string };
   deletedExcelFiles: string[];
   summary: DailyMetfoneExport['summary'];
+  deliverySummary?: NonNullable<DailyMetfoneExport['deliveryRevenue']>['summary'];
   sources: DailyMetfoneExport['sources'];
 }
 
@@ -57,12 +58,14 @@ export async function syncTodayFromUpstream(opts: {
   const toYyyymmdd = today.replace(/-/g, '');
 
   const pickupRevenueUrl = `${baseUrl}/tms-report/api/v1/revenue/pickup-revenue/export-detail?from_date=${fromYyyymmdd}&to_date=${toYyyymmdd}&type=PICKUP_REVENUE`;
+  const deliveryRevenueUrl = `${baseUrl}/tms-report/api/v1/revenue/delivery-revenue/export-detail?from_date=${fromYyyymmdd}&to_date=${toYyyymmdd}&type=DELIVERY_REVENUE`;
   const newCustomersUrl = `${baseUrl}/tms-report/api/v1/new-customers/export?month=${yyyymm}`;
 
   const headers = buildMetfoneHeaders(secret.token);
 
-  const [revRes, newCustRes] = await Promise.all([
+  const [revRes, delivRes, newCustRes] = await Promise.all([
     fetch(pickupRevenueUrl, { method: 'GET', headers }),
+    fetch(deliveryRevenueUrl, { method: 'GET', headers }),
     fetch(newCustomersUrl, { method: 'GET', headers }),
   ]);
 
@@ -72,6 +75,12 @@ export async function syncTodayFromUpstream(opts: {
       `Metfone Pickup Revenue export failed (${revRes.status}): ${text.slice(0, 250)}`,
     );
   }
+  if (!delivRes.ok) {
+    const text = await delivRes.text().catch(() => '');
+    throw new Error(
+      `Metfone Delivery Revenue export failed (${delivRes.status}): ${text.slice(0, 250)}`,
+    );
+  }
   if (!newCustRes.ok) {
     const text = await newCustRes.text().catch(() => '');
     throw new Error(
@@ -79,8 +88,9 @@ export async function syncTodayFromUpstream(opts: {
     );
   }
 
-  const [revBuf, newCustBuf] = await Promise.all([
+  const [revBuf, delivBuf, newCustBuf] = await Promise.all([
     revRes.arrayBuffer().then((ab) => Buffer.from(ab)),
+    delivRes.arrayBuffer().then((ab) => Buffer.from(ab)),
     newCustRes.arrayBuffer().then((ab) => Buffer.from(ab)),
   ]);
 
@@ -89,11 +99,18 @@ export async function syncTodayFromUpstream(opts: {
     fromDate,
     exportDate: today,
     pickupRevenueBuffer: revBuf,
+    deliveryRevenueBuffer: delivBuf,
     newCustomersBuffer: newCustBuf,
   });
 
   // Stream-parse sequentially from disk to keep peak RAM minimal
-  const pickup = await streamParsePickupRevenueXlsx(excelSaved.savedPaths.pickupRevenue, today, 1.1);
+  const pickup = await streamParsePickupRevenueXlsx(excelSaved.savedPaths.pickupRevenue, today, 1.1, 'origin');
+  const delivery = await streamParsePickupRevenueXlsx(
+    excelSaved.savedPaths.deliveryRevenue,
+    today,
+    1.1,
+    'destination',
+  );
   const newCust = await streamParseNewCustomersXlsx(excelSaved.savedPaths.newCustomers, today, 1.1);
 
   const dailyExport: DailyMetfoneExport = {
@@ -104,6 +121,7 @@ export async function syncTodayFromUpstream(opts: {
     vatFactor: 1.1,
     sources: {
       pickupRevenueUrl,
+      deliveryRevenueUrl,
       newCustomersUrl,
     },
     summary: {
@@ -129,6 +147,28 @@ export async function syncTodayFromUpstream(opts: {
     byWeightTier: pickup.byWeightTier,
     topCustomers: pickup.topCustomers,
     orders: pickup.recentOrders,
+    deliveryRevenue: {
+      summary: {
+        orders: delivery.totalOrders,
+        ordersToday: delivery.ordersToday,
+        revenueInclVat: delivery.revenueInclVat,
+        revenueExVat: delivery.revenueExVat,
+        revenueTodayExVat: delivery.revenueTodayExVat,
+        baseFee: delivery.baseFee,
+        vasFee: delivery.vasFee,
+        discount: delivery.discount,
+        codOrders: delivery.codOrders,
+        codAmount: delivery.codAmount,
+        weightKg: delivery.weightKg,
+      },
+      byDay: delivery.byDay,
+      byBranch: delivery.byBranch,
+      byChannel: delivery.byChannel,
+      byService: delivery.byService,
+      byWeightTier: delivery.byWeightTier,
+      topCustomers: delivery.topCustomers,
+      orders: delivery.recentOrders,
+    },
     newCustomers: newCust.monthCustomers,
   };
 
@@ -142,6 +182,7 @@ export async function syncTodayFromUpstream(opts: {
     savedExcelFiles: excelSaved.savedFiles,
     deletedExcelFiles: excelSaved.deletedFiles,
     summary: dailyExport.summary,
+    deliverySummary: dailyExport.deliveryRevenue?.summary,
     sources: dailyExport.sources,
   };
 }

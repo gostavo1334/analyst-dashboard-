@@ -59,6 +59,34 @@ export interface SchedulerInfo {
   lastError: string | null;
 }
 
+export interface RevenueDataset {
+  summary: Omit<
+    TodaySummary,
+    'newCustomersToday' | 'newCustomersInMonth' | 'newCustomersRevenueExVat'
+  >;
+  byDay?: Array<{ date: string; orders: number; revenueExVat: number; weightKg: number }>;
+  byBranch: Array<{ branch: string; orders: number; revenueExVat: number; weightKg: number }>;
+  byChannel: Array<{ channel: string; orders: number; revenueExVat: number }>;
+  byService: Array<{ service: string; orders: number; revenueExVat: number; weightKg: number }>;
+  byWeightTier?: Array<{
+    tier: string;
+    orders: number;
+    revenueExVat: number;
+    weightKg: number;
+    baseFee: number;
+    vasFee: number;
+    discount: number;
+  }>;
+  topCustomers?: Array<{
+    customer: string;
+    branch: string;
+    orders: number;
+    revenueExVat: number;
+    weightKg: number;
+  }>;
+  orders: TodayOrder[];
+}
+
 export interface TodayExportResponse {
   fromDate?: string;
   exportDate: string;
@@ -87,6 +115,7 @@ export interface TodayExportResponse {
     weightKg: number;
   }>;
   orders: TodayOrder[];
+  deliveryRevenue?: RevenueDataset;
   newCustomers: TodayNewCustomer[];
 }
 
