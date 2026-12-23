@@ -7,6 +7,8 @@ import { config } from './config.js';
 import { authRouter } from './routes/authRoutes.js';
 import { dashboardRouter } from './routes/dashboardRoutes.js';
 import { uiApiRouter } from './routes/uiApiRoutes.js';
+import { supabaseAuthRouter } from './routes/supabaseAuthRoutes.js';
+import { requireSupabaseAuth, resolveSupabaseUser } from './middleware/supabaseAuth.js';
 import { snapshotStore } from './store/snapshotStore.js';
 import { tokenStore } from './store/tokenStore.js';
 import { getSchedulerStatus, startExportScheduler } from './services/scheduler.js';
@@ -36,17 +38,35 @@ app.get('/health', (_req, res) => {
   });
 });
 
+// Supabase Auth API routes (login / logout / me)
+app.use('/auth', supabaseAuthRouter);
+
+// Login portal page (redirects to / if already signed in)
+app.get('/login', async (req, res) => {
+  const user = await resolveSupabaseUser(req, res).catch(() => null);
+  if (user) {
+    res.redirect(302, '/');
+    return;
+  }
+  const loginHtml = path.join(config.publicDir, 'login.html');
+  if (fs.existsSync(loginHtml)) {
+    res.sendFile(loginHtml);
+    return;
+  }
+  res.status(404).send('Login page not found.');
+});
+
 // Admin routes: manage encrypted Bearer tokens & API keys (requires X-Admin-Key)
 app.use('/api/admin', authRouter);
 
 // External API routes: API-key protected (requires X-API-Key)
 app.use('/api/dashboard', dashboardRouter);
 
-// Same-origin BFF routes for the built-in React dashboard (no API key in browser)
-app.use('/ui-api', uiApiRouter);
+// Same-origin BFF routes for the dashboard (requires valid Supabase login session)
+app.use('/ui-api', requireSupabaseAuth('json'), uiApiRouter);
 
-// Serve the comprehensive Metfone Express Business Dashboard at /
-app.get('/', (_req, res) => {
+// Serve the comprehensive Metfone Express Business Dashboard at / (requires Supabase login)
+app.get(['/', '/dashboard.html'], requireSupabaseAuth('redirect'), (_req, res) => {
   const liveHtml = path.join(config.publicDir, 'dashboard.html');
   if (fs.existsSync(liveHtml)) {
     res.sendFile(liveHtml);
@@ -55,7 +75,7 @@ app.get('/', (_req, res) => {
   res.status(404).send('Dashboard frontend not built yet.');
 });
 
-// Static assets under public/
+// Static assets under public/ (dashboard.html is already gated above)
 app.use(express.static(config.publicDir));
 
 // Sync INITIAL_BEARER_TOKEN from Railway env var into encrypted store on boot

@@ -264,6 +264,7 @@ const liveLoaderHtml = `
   <span id="mfe-live-status">Live</span>
   <span id="mfe-live-countdown" style="opacity:.85;font-variant-numeric:tabular-nums"></span>
   <button id="mfe-live-sync-btn" title="Pull latest Pickup, Delivery & New Customers from Metfone Express">Sync Now</button>
+  <button id="mfe-live-logout-btn" title="Sign out of dashboard">Sign out</button>
 </div>
 `;
 
@@ -276,6 +277,7 @@ const loaderScript = `
   const liveStatus = document.getElementById('mfe-live-status');
   const countdownEl = document.getElementById('mfe-live-countdown');
   const syncBtn = document.getElementById('mfe-live-sync-btn');
+  const logoutBtn = document.getElementById('mfe-live-logout-btn');
 
   let nextRunAt = null;
   let autoReloadedFor = null;
@@ -305,6 +307,10 @@ const loaderScript = `
     errEl.textContent = '';
     try {
       const res = await fetch('/ui-api/full-data');
+      if (res.status === 401) {
+        window.location.href = '/login';
+        return;
+      }
       const json = await res.json().catch(() => ({}));
       if (!res.ok) {
         throw new Error(json.message || ('HTTP ' + res.status));
@@ -335,6 +341,10 @@ const loaderScript = `
         headers: { 'Content-Type': 'application/json' },
         body: '{}',
       });
+      if (res.status === 401) {
+        window.location.href = '/login';
+        return;
+      }
       const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(json.message || ('HTTP ' + res.status));
       window.location.reload();
@@ -345,6 +355,17 @@ const loaderScript = `
       syncBtn.textContent = 'Sync Now';
     }
   });
+
+  if (logoutBtn) {
+    logoutBtn.addEventListener('click', async () => {
+      logoutBtn.disabled = true;
+      try {
+        await fetch('/auth/logout', { method: 'POST' });
+      } finally {
+        window.location.href = '/login';
+      }
+    });
+  }
 
   loadDashboard();
 })();

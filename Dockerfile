@@ -5,6 +5,7 @@ COPY package*.json tsconfig.json ./
 RUN npm ci
 COPY src/ ./src/
 COPY scripts/ ./scripts/
+COPY public/ ./public/
 COPY *.html ./
 RUN npm run build
 
