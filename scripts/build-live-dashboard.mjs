@@ -24,9 +24,88 @@ if (scripts.length < 3) {
   process.exit(1);
 }
 
-const appScriptBody = scripts[1][2];
+let appScriptBody = scripts[1][2];
+
+function replaceOrThrow(src, target, replacement, label) {
+  if (!src.includes(target)) {
+    throw new Error(`Expected snippet not found for "${label}"`);
+  }
+  return src.replace(target, replacement);
+}
+
+// Replace "3 tháng gần nhất" (Last 3 months) preset pill with "Hôm qua" (Yesterday)
+appScriptBody = replaceOrThrow(
+  appScriptBody,
+  `const PRE = [[NM - 1, NM - 1, PARTIAL_LAST ? 'Tháng mới nhất (đến ' + LAST_DM + ')' : 'Tháng mới nhất'], [Math.max(0, NM - 3), NM - 1, '3 tháng gần nhất'], [2, NM - 1, 'Từ T7 (ổn định)'], [1, NM - 1, 'Từ khai trương (T6)'], [0, NM - 1, 'Lũy kế từ đầu']];\n  const presets = h('div', {class: 'fg', id: 'fgP'}, PRE.map(x => h('button', {class: 'pill', 'data-a': x[0], 'data-b': x[1], onclick: () => setRange(x[0], x[1])}, x[2])));`,
+  `const PRE = [[NM - 1, NM - 1, PARTIAL_LAST ? 'Tháng mới nhất (đến ' + LAST_DM + ')' : 'Tháng mới nhất'], [-1, -1, 'Hôm qua'], [2, NM - 1, 'Từ T7 (ổn định)'], [1, NM - 1, 'Từ khai trương (T6)'], [0, NM - 1, 'Lũy kế từ đầu']];\n  const presets = h('div', {class: 'fg', id: 'fgP'}, PRE.map(x => x[0] === -1 ? h('button', {class: 'pill', 'data-yesterday': '1', onclick: () => { TDV.day = Math.max(0, tdToday() - 1); ST.tab = 'today'; renderAll(); window.scrollTo({top: 0}); }}, x[2]) : h('button', {class: 'pill', 'data-a': x[0], 'data-b': x[1], onclick: () => setRange(x[0], x[1])}, x[2])));`,
+  'PRE presets -> Yesterday',
+);
+
+appScriptBody = replaceOrThrow(
+  appScriptBody,
+  `document.querySelectorAll('#fgP .pill').forEach(c => c.classList.toggle('on', +c.dataset.a === ms[0] && +c.dataset.b === ms[ms.length - 1]));`,
+  `const _isYest = ST.tab === 'today' && typeof TDV !== 'undefined' && TDV.day === Math.max(0, tdToday() - 1);\n  document.querySelectorAll('#fgP .pill').forEach(c => c.classList.toggle('on', c.dataset.yesterday ? _isYest : (!_isYest && +c.dataset.a === ms[0] && +c.dataset.b === ms[ms.length - 1])));`,
+  'syncShell Yesterday active state',
+);
+
+appScriptBody = replaceOrThrow(
+  appScriptBody,
+  `ST.months = new Set(rangeArr(a, b)); renderAll();`,
+  `if (typeof TDV !== 'undefined') TDV.day = -1;\n  ST.months = new Set(rangeArr(a, b)); renderAll();`,
+  'setRange resets Yesterday selection',
+);
+
+appScriptBody = replaceOrThrow(
+  appScriptBody,
+  `"3 tháng gần nhất": ["Last 3 months", "3 ខែចុងក្រោយ"]`,
+  `"3 tháng gần nhất": ["Last 3 months", "3 ខែចុងក្រោយ"], "Hôm qua": ["Yesterday", "ម្សិលមិញ"]`,
+  'i18n Yesterday translation',
+);
+
+// Move "Kết quả theo bưu cục" (Result by post office) card directly below "Kết quả theo kênh" (Result by channel)
+const agentAndBranchBlock = `  viewAgentDay(pane, R, none, dd, mon, vt, spec);
+  const r2 = []; for (let b = 0; b < NB; b++) { const r = row(o => o[2] === b && (ST.ch < 0 || o[3] === ST.ch), {b, ch: ST.ch}, {code: BRC(b), name: BRN(b), b}); if (r.mtd > 0 || r.pm > 0) r2.push(r); }
+  dataTable(e2, {id: 'tdb' + sx, rows: r2, sort: [sk, -1], limit: 30, noMax: true, onRow: r => setBranch(r.b === ST.b ? -1 : r.b), isSel: r => r.b === ST.b, cols: [{k: 'code', label: 'Chi nhánh', l: true, render: r => h('span', {title: r.name}, h('b', null, r.code), h('span', {class: 'nm'}, ' ' + r.name))}, ...VC], total: () => totRow(row(o => ST.ch < 0 || o[3] === ST.ch, {b: -1, ch: ST.ch}, {}), 'Toàn quốc', 'code')});
+  pane.append(EXP.attach(card('Kết quả theo chi nhánh', 'Bấm một chi nhánh để lọc cả trang · ' + hint, e2, {tools: vt(), cls: 'mb'}), () => spec('Kết quả theo chi nhánh', [{k: 'code', label: 'Chi nhánh', nt: 1}, {k: 'name', label: 'Tên', nt: 1}, ...DAYC, ...CMPD, ...MONC, {k: 'gs', label: '± 7 ngày', t: 'pct'}, {k: 'gt', label: '± Lũy kế tháng', t: 'pct'}], r2.slice().sort((x, y) => (x.code === 'MEC') - (y.code === 'MEC') || y.d - x.d), {total: row(o => ST.ch < 0 || o[3] === ST.ch, {b: -1, ch: ST.ch}, {code: 'Toàn quốc', name: ''}), sort: ['d', -1]})));`;
+
+const postOfficeBlock = `  const LV = ['Bưu cục', 'Đại lý', 'Showroom'], r3 = [];
+  T.o.forEach((o, i) => { if (o[3] !== TDV.lv || (ST.b >= 0 && o[2] !== ST.b)) return; const pp = T.plan && T.plan.post[o[0]]; if (!(R.mtd[i] > 0) && !pp) return; r3.push(row(x => x === o, {op: o[0]}, {code: o[0], name: o[1] || (pp && pp[2]) || '', br: BRCX(o[2])})); });
+  dataTable(e3, {id: 'tdo' + TDV.lv + sx, rows: r3, sort: [sk, -1], limit: 50, search: r => r.code + ' ' + r.name + ' ' + r.br, placeholder: 'Tìm mã hoặc tên điểm…', cols: [{k: 'code', label: LV[TDV.lv], l: true, render: r => h('span', {title: r.name}, h('b', null, r.code), r.name ? h('span', {class: 'nm'}, ' ' + r.name) : null)}, ...(TDV.lv ? VC.filter(c => !['pd', 'hd', 'pm', 'hm', 'hc', 'hf'].includes(c.k)) : VC)]});
+  pane.append(EXP.attach(card('Kết quả theo bưu cục', TDV.lv ? 'Kế hoạch đại lý và showroom giao theo chi nhánh, không giao đến từng điểm' : hint, e3, {tools: [...pills(LV.map((l, k) => ({k, label: l})), TDV.lv, k => { TDV.lv = k; redraw(); }), h('span', {style: 'width:10px'}), ...vt()], cls: 'mb'}), () => spec('Kết quả theo ' + ['bưu cục', 'đại lý', 'showroom'][TDV.lv], [{k: 'code', label: 'Mã điểm', nt: 1}, {k: 'name', label: 'Tên', nt: 1}, {k: 'br', label: 'Chi nhánh', nt: 1}, ...DAYC, ...CMPD, ...MONC].filter(c => !TDV.lv || !['pd', 'hd', 'pm', 'hm', 'pc', 'hc', 'hf'].includes(c.k)), r3.slice().sort((x, y) => y.d - x.d), {sort: ['d', -1]})));`;
+
+appScriptBody = replaceOrThrow(
+  appScriptBody,
+  `${agentAndBranchBlock}\n${postOfficeBlock}`,
+  `${postOfficeBlock}\n${agentAndBranchBlock}`,
+  'Move Result by post office below Result by channel',
+);
 
 const liveStyles = `
+/* Compact header: hide Channel, CVT orders, Reset, and the Period summary strip */
+.top .wrap { padding-top: 8px; padding-bottom: 8px; }
+.top .filters { margin-top: 6px; gap: 6px 12px; }
+.top .filters > .fg:nth-child(n+4) { display: none !important; }
+.top .ctx { display: none !important; }
+@media (min-width: 641px) {
+  .top .tabs { margin-top: 6px; margin-bottom: -8px; }
+  .top .tab { padding: 8px 12px; }
+}
+/* iPad / tablet (641px–1180px): ultra-thin 2-row sticky header with collapsible Filters */
+@media (min-width: 641px) and (max-width: 1180px) {
+  .top .wrap { padding-top: 6px; padding-bottom: 6px; }
+  .top .titlebar { flex-wrap: nowrap; gap: 6px; }
+  .top .titlebar h1 { font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .top .titlebar .sub { display: none !important; }
+  .top .titlebar .btn, .top .titlebar .lang button { padding: 4px 8px; font-size: 11.5px; white-space: nowrap; }
+  .top .fbtn { display: inline-flex !important; align-items: center; }
+  .top .filters { display: none; margin-top: 6px; padding-top: 6px; border-top: 1px solid rgba(255,255,255,.12); }
+  .top.fopen .filters { display: flex; flex-wrap: nowrap; overflow-x: auto; gap: 10px; scrollbar-width: none; }
+  .top.fopen .filters::-webkit-scrollbar { display: none; }
+  .top.fopen .filters .fg { flex-wrap: nowrap; flex: none; }
+  .top .tabs { margin-top: 4px; margin-bottom: -6px; }
+  .top .tab { padding: 7px 10px; font-size: 12.5px; white-space: nowrap; }
+}
+
 /* Live NOC Sync Bar & Loading Overlay */
 #mfe-loading-overlay {
   position: fixed; inset: 0; z-index: 9999;
@@ -61,6 +140,31 @@ const liveStyles = `
 #mfe-live-bar button:disabled { opacity: 0.6; cursor: wait; }
 #mfe-live-sync-btn { background: #e11d48 !important; }
 #mfe-live-sync-btn:hover { background: #be123c !important; }
+@media (max-width: 640px) {
+  #mfe-live-bar {
+    left: 10px;
+    right: 10px;
+    bottom: calc(58px + env(safe-area-inset-bottom));
+    justify-content: space-between;
+    padding: 6px 10px;
+    gap: 6px;
+    font-size: 11px;
+    z-index: 55;
+  }
+  #mfe-live-status, #mfe-live-countdown {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  #mfe-live-bar button {
+    flex-shrink: 0;
+    padding: 4px 9px;
+    font-size: 11px;
+  }
+  main {
+    padding-bottom: calc(120px + env(safe-area-inset-bottom)) !important;
+  }
+}
 @media print { #mfe-live-bar, #mfe-loading-overlay { display: none !important; } }
 `;
 
