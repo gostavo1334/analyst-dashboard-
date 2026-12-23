@@ -3,6 +3,7 @@ import JSZip from 'jszip';
 import { extractDataFromHtml } from './htmlExtractor.js';
 import { snapshotStore } from '../store/snapshotStore.js';
 import { config } from '../config.js';
+import { getYesterdayDate } from '../utils/date.js';
 import type { DashboardData } from '../types.js';
 
 interface MergedCache {
@@ -133,10 +134,12 @@ interface ParsedExcelRow {
   date: string;
   hour: number;
   hhmm: string;
+  customer: string;
   originBranch: string;
   originPost: string;
   destinationBranch: string;
   destinationPost: string;
+  paymentTerm: string;
   baseFee: number;
   vasFee: number;
   discount: number;
@@ -145,7 +148,65 @@ interface ParsedExcelRow {
   finalWeightKg: number;
   baseService: string;
   vasService: string;
+  cargoType: string;
   fromSource: string;
+}
+
+function svcToIdx(s: string): number {
+  const u = s.toUpperCase();
+  if (u === 'CLT') return 0;
+  if (u === 'CHK') return 1;
+  if (u === 'CCN') return 2;
+  if (u === 'CNT') return 3;
+  return 4;
+}
+
+function payToIdx(s: string): number {
+  const l = s.toLowerCase();
+  if (l.includes('sender') || l.includes('người gửi') || l.includes('gui')) return 0;
+  if (l.includes('receiver') || l.includes('người nhận') || l.includes('nhan')) return 1;
+  if (l.includes('month') || l.includes('post') || l.includes('trả sau') || l.includes('credit')) return 2;
+  return 3;
+}
+
+function srcToIdx(s: string): number {
+  const u = s.toUpperCase();
+  if (u.includes('APP') && u.includes('OMS')) return 0;
+  if (u.includes('APP') && u.includes('TMS')) return 1;
+  if (u.includes('WEB') && u.includes('OMS')) return 2;
+  if (u.includes('WEB') && u.includes('TMS')) return 3;
+  if (u.includes('EXCEL')) return 4;
+  return 5;
+}
+
+function cargoToIdx(s: string): number {
+  const l = s.toLowerCase();
+  if (l.includes('pack') || l.includes('parcel') || l.includes('hàng')) return 0;
+  if (l.includes('doc') || l.includes('letter') || l.includes('thư')) return 1;
+  return 2;
+}
+
+function wbToIdx(kg: number): number {
+  if (kg <= 0.5) return 0;
+  if (kg <= 1) return 1;
+  if (kg <= 3) return 2;
+  if (kg <= 5) return 3;
+  if (kg <= 10) return 4;
+  if (kg <= 20) return 5;
+  if (kg <= 50) return 6;
+  if (kg <= 100) return 7;
+  return 8;
+}
+
+const VASC_LIST = ['VTT', 'NTN', 'VBP', 'VBH', 'VCT', 'GDK', 'GCH'];
+function vasToIdxs(vasStr: string): number[] {
+  const u = vasStr.toUpperCase();
+  const out: number[] = [];
+  for (let i = 0; i < VASC_LIST.length; i++) {
+    if (u.includes(VASC_LIST[i])) out.push(i);
+  }
+  if (out.length === 0) out.push(7); // NONE
+  return out;
 }
 
 async function streamRevenueXlsx(
@@ -256,10 +317,12 @@ async function streamRevenueXlsx(
       date: dt.date,
       hour: dt.hour,
       hhmm: dt.hhmm,
+      customer: (cells[3] || '').trim(),
       originBranch: (cells[4] || 'OTH').trim().toUpperCase(),
       originPost: (cells[5] || '').trim().toUpperCase(),
       destinationBranch: (cells[6] || 'OTH').trim().toUpperCase(),
       destinationPost: (cells[7] || '').trim().toUpperCase(),
+      paymentTerm: (cells[10] || '').trim(),
       baseFee: num(cells[11]),
       vasFee: num(cells[12]),
       discount: num(cells[13]),
@@ -268,6 +331,7 @@ async function streamRevenueXlsx(
       finalWeightKg: calcFinalWeightKg(actualWeightG, sizeCm),
       baseService: (cells[18] || 'OTH').trim().toUpperCase(),
       vasService: (cells[19] || '').trim().toUpperCase(),
+      cargoType: (cells[21] || '').trim(),
       fromSource: (cells[22] || '').trim(),
     });
   };
@@ -404,12 +468,54 @@ export async function getMergedDashboardData(): Promise<MergedCache> {
   >();
   const outletAgg = new Map<string, { date: string; outletIdx: number; orders: number; revExVat: number }>();
   const hrAgg = new Map<string, { date: string; hour: number; bc: number; orders: number; revExVat: number }>();
-  // Keep lightweight (date, outletIdx, hhmm, revExVat) for earlier days in current month so we can build exact Rule 4 td.c cutoff
-  const priorMonthRows: Array<{ date: string; outletIdx: number; hhmm: string; revExVat: number }> = [];
+  // Keep lightweight (date, outletIdx, hhmm, revExVat) for ALL days in current month so Rule 4 td.c cutoff includes yesterday too!
+  const allMonthRows: Array<{ date: string; outletIdx: number; hhmm: string; revExVat: number }> = [];
   const newDatesSet = new Set<string>();
   let addedOrders = 0;
   let latestNewDate = '';
   let latestNewHhmm = '00:00';
+
+  // Month-to-Date through Yesterday (1st of month -> yesterday, excluding today's partial day)
+  // Used for Overview, Trends, Price & Discount, Branches & Areas, Channels & Outlets, Products & Services, Customers
+  const yestDate = getYesterdayDate();
+  const yestMonthStart = `${yestDate.slice(0, 7)}-01`;
+  const normPhone = (s: string) => s.replace(/\D/g, '').replace(/^855/, '0');
+  const newCustPhones = new Set<string>();
+  const yNewcMap = new Map<number, [number, number, number]>();
+  const toIsoDate = (raw: string): string => {
+    const m = /^(\d{2})[/-](\d{2})[/-](\d{4})/.exec((raw || '').trim());
+    if (m) return `${m[3]}-${m[2]}-${m[1]}`;
+    const iso = /^(\d{4}-\d{2}-\d{2})/.exec((raw || '').trim());
+    return iso ? iso[1] : '';
+  };
+  if (daily?.newCustomers) {
+    for (const nc of daily.newCustomers) {
+      const p = normPhone(nc.phoneNumber || '');
+      if (p.length >= 7) newCustPhones.add(p);
+      const ncIso = toIsoDate(nc.revenueDate || nc.reportDate || '');
+      if (ncIso && ncIso >= yestMonthStart && ncIso <= yestDate) {
+        const nb = normalizeBranch(nc.owningBranch || 'OTH', '');
+        const bIdx = nb === 'MEC' ? mecIdx : (brIdxMap.get(nb) ?? mecIdx);
+        const cur = yNewcMap.get(bIdx) || [0, 0, 0];
+        cur[0]++;
+        cur[1] += nc.totalRevenueExVat || 0;
+        if (nc.referrerEmployeeId) cur[2]++;
+        yNewcMap.set(bIdx, cur);
+      }
+    }
+  }
+
+  const yCoreMap = new Map<string, { date: string; brIdx: number; chIdx: number; flag: number; orders: number; revExVat: number; baseFee: number; vasFee: number; discount: number; codOrders: number; codAmount: number; kg: number }>();
+  const ySvcMap = new Map<string, [number, number, number, number, number, number, number]>();
+  const yPayMap = new Map<string, [number, number, number, number, number, number]>();
+  const ySrcMap = new Map<string, [number, number, number, number, number, number]>();
+  const yCargoMap = new Map<string, [number, number, number, number, number, number, number]>();
+  const yWbMap = new Map<string, [number, number, number, number, number, number, number]>();
+  const yVasMap = new Map<string, [number, number, number, number, number]>();
+  const yTodMap = new Map<string, [number, number, number, number]>();
+  const yLaneMap = new Map<string, [number, number, number, number, number, number]>();
+  const yProvMap = new Map<string, [number, number, number, number]>();
+  const yNcoMap = new Map<string, [number, number, number, number, number]>();
 
   await streamRevenueXlsx(excel.pickupRevenue.fullPath, 'RECEIVED ORDERS REPORT', (r) => {
     const isCvt = r.baseService === 'CVT'; // Rule 1.5
@@ -418,6 +524,7 @@ export async function getMergedDashboardData(): Promise<MergedCache> {
     const brIdx = isMega ? mecIdx : (brIdxMap.get(normBr) ?? mecIdx);
     const chIdx = deriveChIdx(r.originPost, isMega); // Rule 3
     const revExVat = r.totalAmount / vat; // Rule 1.6
+    const flag = isCvt ? 2 : 0;
 
     const postKey = isMega ? 'MEC' : (r.originPost || `${normBr}000`);
     let oIdx = outletIdxMap.get(postKey);
@@ -427,10 +534,92 @@ export async function getMergedDashboardData(): Promise<MergedCache> {
       outletIdxMap.set(postKey, oIdx);
     }
 
-    if (r.date <= baseLastDay) {
-      if (!isCvt) {
-        priorMonthRows.push({ date: r.date, outletIdx: oIdx, hhmm: r.hhmm, revExVat });
+    if (!isCvt) {
+      allMonthRows.push({ date: r.date, outletIdx: oIdx, hhmm: r.hhmm, revExVat });
+    }
+
+    // Populate Month-to-Date through Yesterday (1st of month -> yesterday) for the 7 analytical tabs
+    if (r.date >= yestMonthStart && r.date <= yestDate) {
+      const yck = `${r.date}|${brIdx}|${chIdx}|${flag}`;
+      let yce = yCoreMap.get(yck);
+      if (!yce) {
+        yce = { date: r.date, brIdx, chIdx, flag, orders: 0, revExVat: 0, baseFee: 0, vasFee: 0, discount: 0, codOrders: 0, codAmount: 0, kg: 0 };
+        yCoreMap.set(yck, yce);
       }
+      yce.orders++;
+      yce.revExVat += revExVat;
+      yce.baseFee += r.baseFee / vat;
+      yce.vasFee += r.vasFee / vat;
+      yce.discount += r.discount / vat;
+      if (r.cod > 0) { yce.codOrders++; yce.codAmount += r.cod; }
+      yce.kg += r.finalWeightKg;
+
+      const si = svcToIdx(r.baseService);
+      const sk = `${brIdx}|${chIdx}|${flag}|${si}`;
+      const se = ySvcMap.get(sk) || [brIdx, chIdx, flag, si, 0, 0, 0];
+      se[4]++; se[5] += revExVat; se[6] += r.finalWeightKg;
+      ySvcMap.set(sk, se);
+
+      const pi = payToIdx(r.paymentTerm);
+      const pk = `${brIdx}|${chIdx}|${flag}|${pi}`;
+      const pe = yPayMap.get(pk) || [brIdx, chIdx, flag, pi, 0, 0];
+      pe[4]++; pe[5] += revExVat;
+      yPayMap.set(pk, pe);
+
+      const srci = srcToIdx(r.fromSource);
+      const srck = `${brIdx}|${chIdx}|${flag}|${srci}`;
+      const srce = ySrcMap.get(srck) || [brIdx, chIdx, flag, srci, 0, 0];
+      srce[4]++; srce[5] += revExVat;
+      ySrcMap.set(srck, srce);
+
+      const ci = cargoToIdx(r.cargoType);
+      const cgk = `${brIdx}|${chIdx}|${flag}|${ci}`;
+      const cge = yCargoMap.get(cgk) || [brIdx, chIdx, flag, ci, 0, 0, 0];
+      cge[4]++; cge[5] += revExVat; cge[6] += r.finalWeightKg;
+      yCargoMap.set(cgk, cge);
+
+      const wbi = wbToIdx(r.finalWeightKg);
+      const wbk = `${brIdx}|${chIdx}|${flag}|${wbi}`;
+      const wbe = yWbMap.get(wbk) || [brIdx, chIdx, flag, wbi, 0, 0, 0];
+      wbe[4]++; wbe[5] += revExVat; wbe[6] += r.finalWeightKg;
+      yWbMap.set(wbk, wbe);
+
+      for (const vi of vasToIdxs(r.vasService)) {
+        const vk = `${brIdx}|${chIdx}|${flag}|${vi}`;
+        const ve = yVasMap.get(vk) || [brIdx, chIdx, flag, vi, 0];
+        ve[4]++;
+        yVasMap.set(vk, ve);
+      }
+
+      const dow = (new Date(`${r.date}T00:00:00Z`).getUTCDay() + 6) % 7;
+      const tk = `${dow}|${r.hour}|${chIdx}`;
+      const te = yTodMap.get(tk) || [dow, r.hour, chIdx, 0];
+      te[3]++;
+      yTodMap.set(tk, te);
+
+      const destNorm = normalizeBranch(r.destinationBranch, r.fromSource);
+      const destBrIdx = destNorm === 'MEC' ? mecIdx : (brIdxMap.get(destNorm) ?? mecIdx);
+      const lk = `${brIdx}|${destBrIdx}|${flag}`;
+      const le = yLaneMap.get(lk) || [brIdx, destBrIdx, flag, 0, 0, 0];
+      le[3]++; le[4] += revExVat; le[5] += r.finalWeightKg;
+      yLaneMap.set(lk, le);
+
+      const pvk = `${brIdx}|${flag}`;
+      const pve = yProvMap.get(pvk) || [brIdx, flag, 0, 0];
+      pve[2]++; pve[3] += revExVat;
+      yProvMap.set(pvk, pve);
+
+      // Rule 7.1 & 7.2: New-customer orders identified by sender phone on official New Customer list
+      const senderPhone = normPhone(r.customer.split('-')[0] || r.customer);
+      if (senderPhone.length >= 7 && newCustPhones.has(senderPhone)) {
+        const nk = `${brIdx}|${chIdx}|${flag}`;
+        const ne = yNcoMap.get(nk) || [brIdx, chIdx, flag, 0, 0];
+        ne[3]++; ne[4] += revExVat;
+        yNcoMap.set(nk, ne);
+      }
+    }
+
+    if (r.date <= baseLastDay) {
       return;
     }
 
@@ -441,7 +630,6 @@ export async function getMergedDashboardData(): Promise<MergedCache> {
       latestNewHhmm = r.hhmm;
     }
 
-    const flag = isCvt ? 2 : 0;
     const ck = `${r.date}|${brIdx}|${chIdx}|${flag}`;
     let ce = coreAgg.get(ck);
     if (!ce) {
@@ -559,8 +747,8 @@ export async function getMergedDashboardData(): Promise<MergedCache> {
   const tdC: Array<[number, number, number, number]> = [];
   if (isPartial) {
     const cutAgg = new Map<string, { dIdx: number; oIdx: number; orders: number; revExVat: number }>();
-    for (const r of priorMonthRows) {
-      if (r.hhmm > latestNewHhmm) continue;
+    for (const r of allMonthRows) {
+      if (r.date >= latestNewDate || r.hhmm > latestNewHhmm) continue;
       const dIdx = dateToIdx.get(r.date);
       if (dIdx === undefined) continue;
       const k = `${dIdx}|${r.outletIdx}`;
@@ -616,7 +804,8 @@ export async function getMergedDashboardData(): Promise<MergedCache> {
         }
         e.n++;
         e.vtt += isVtt;
-      } else if (isPartial && r.hhmm <= latestNewHhmm) {
+      }
+      if (isPartial && r.date < latestNewDate && r.hhmm <= latestNewHhmm) {
         const k = `${dIdx}|${agIdx}`;
         let e = agCutAgg.get(k);
         if (!e) {
@@ -657,6 +846,38 @@ export async function getMergedDashboardData(): Promise<MergedCache> {
     };
   }
 
+  const yestDayIdx = dateToIdx.get(yestDate) ?? Math.max(0, days.length - 2);
+  const yestMIdx = dayM[yestDayIdx] ?? months.length - 1;
+  const yestTables = {
+    fromDate: yestMonthStart,
+    date: yestDate,
+    dayIdx: yestDayIdx,
+    mIdx: yestMIdx,
+    core: [...yCoreMap.values()]
+      .map((c) => {
+        const dIdx = dateToIdx.get(c.date);
+        if (dIdx === undefined) return null;
+        return [
+          dIdx, c.brIdx, c.chIdx, c.flag, c.orders,
+          round2(c.revExVat), round2(c.baseFee), round2(c.vasFee), round2(c.discount),
+          c.codOrders, round2(c.codAmount), round2(c.kg),
+          0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        ];
+      })
+      .filter((x): x is number[] => x !== null),
+    svcT: [...ySvcMap.values()].map((x) => [yestMIdx, x[0], x[1], x[2], x[3], x[4], round2(x[5]), round2(x[6])]),
+    payT: [...yPayMap.values()].map((x) => [yestMIdx, x[0], x[1], x[2], x[3], x[4], round2(x[5])]),
+    srcT: [...ySrcMap.values()].map((x) => [yestMIdx, x[0], x[1], x[2], x[3], x[4], round2(x[5])]),
+    cargoT: [...yCargoMap.values()].map((x) => [yestMIdx, x[0], x[1], x[2], x[3], x[4], round2(x[5]), round2(x[6])]),
+    wbT: [...yWbMap.values()].map((x) => [yestMIdx, x[0], x[1], x[2], x[3], x[4], round2(x[5]), round2(x[6])]),
+    vasT: [...yVasMap.values()].map((x) => [yestMIdx, x[0], x[1], x[2], x[3], x[4]]),
+    tod: [...yTodMap.values()].map((x) => [yestMIdx, x[0], x[1], x[2], x[3]]),
+    lane: [...yLaneMap.values()].map((x) => [yestMIdx, x[0], x[1], x[2], x[3], round2(x[4]), round2(x[5])]),
+    provT: [...yProvMap.values()].map((x) => [yestMIdx, x[0], x[1], x[2], round2(x[3])]),
+    nco: [...yNcoMap.values()].map((x) => [yestMIdx, x[0], x[1], x[2], x[3], round2(x[4])]),
+    newc: [...yNewcMap.entries()].map(([bIdx, x]) => [yestMIdx, bIdx, x[0], round2(x[1]), x[2]]),
+  };
+
   const mergedData: DashboardData = {
     ...base,
     meta: {
@@ -672,6 +893,7 @@ export async function getMergedDashboardData(): Promise<MergedCache> {
     days,
     dayM,
     core,
+    yest: yestTables,
     td: {
       ...baseTd,
       asof,
