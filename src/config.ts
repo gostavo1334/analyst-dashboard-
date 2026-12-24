@@ -29,10 +29,14 @@ export const config = {
   encryptionKey: resolveEncryptionKey(),
   upstreamExportUrl: process.env.UPSTREAM_EXPORT_URL || 'https://gw-express.metfone.com.kh',
   initialBearerToken: (process.env.INITIAL_BEARER_TOKEN || '').trim(),
-  metfoneSsoUrl: (
-    process.env.METFONE_SSO_URL ||
-    'https://sso1-express.metfone.com.kh/realms/tms/protocol/openid-connect/token'
-  ).trim(),
+  metfoneSsoUrl: (() => {
+    const raw = (process.env.METFONE_SSO_URL || '').trim();
+    if (!raw || raw.includes('sso1-express.metfone.com.kh')) {
+      return 'https://gw-express.metfone.com.kh/vtp-user/api/v1/tokens';
+    }
+    return raw;
+  })(),
+  metfoneTenantCode: (process.env.METFONE_TENANT_CODE || 'VTP_CAM').trim(),
   metfoneSsoClientId: (process.env.METFONE_SSO_CLIENT_ID || 'TMS_ANDROID').trim(),
   metfoneSsoClientSecret: (process.env.METFONE_SSO_CLIENT_SECRET || '').trim(),
   metfoneUsername: (process.env.METFONE_USERNAME || '').trim(),

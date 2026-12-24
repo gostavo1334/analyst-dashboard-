@@ -13,12 +13,14 @@ interface StoredRefreshRecord {
   updatedAt: string;
 }
 
-interface TokenEndpointResponse {
+interface VtpTokenResponse {
+  accessToken?: string;
+  refreshToken?: string;
   access_token?: string;
   refresh_token?: string;
-  expires_in?: number;
+  message?: string;
+  reason?: string;
   error?: string;
-  error_description?: string;
 }
 
 let inflightRenewal: Promise<{ id: string; name: string; upstreamUrl: string; token: string }> | null = null;
@@ -54,6 +56,17 @@ function clearStoredRefreshToken(): void {
   }
 }
 
+function hasTenantClaim(jwt: string): boolean {
+  const parts = jwt.split('.');
+  if (parts.length !== 3) return false;
+  try {
+    const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8')) as Record<string, unknown>;
+    return Boolean(payload['cth-tenant-code']);
+  } catch {
+    return false;
+  }
+}
+
 export function isSsoAutoRenewConfigured(): boolean {
   return Boolean(
     (config.metfoneUsername && config.metfonePassword) ||
@@ -67,43 +80,64 @@ export function getSsoStatus() {
   const hasRefresh = Boolean(config.metfoneRefreshToken || readStoredRefreshToken());
   return {
     configured: hasPassword || hasRefresh,
-    mode: hasPassword && hasRefresh ? 'refresh_token+password' : hasPassword ? 'password' : hasRefresh ? 'refresh_token' : 'manual',
+    mode:
+      hasPassword && hasRefresh
+        ? 'refresh_token+password'
+        : hasPassword
+          ? 'password'
+          : hasRefresh
+            ? 'refresh_token'
+            : 'manual',
     lastRenewedAt,
     lastRenewalGrant,
     lastError: lastRenewalError,
   };
 }
 
-async function callKeycloakTokenEndpoint(params: Record<string, string>): Promise<{
+async function callVtpTokensEndpoint(
+  method: 'POST' | 'PUT',
+  payload: Record<string, string>,
+): Promise<{
   ok: boolean;
   status: number;
-  data: TokenEndpointResponse;
+  accessToken?: string;
+  refreshToken?: string;
+  errorMessage?: string;
 }> {
-  const body = new URLSearchParams({
-    client_id: config.metfoneSsoClientId,
-    ...params,
-  });
-  if (config.metfoneSsoClientSecret) {
-    body.set('client_secret', config.metfoneSsoClientSecret);
-  }
-
   const res = await fetch(config.metfoneSsoUrl, {
-    method: 'POST',
+    method,
     headers: {
-      'content-type': 'application/x-www-form-urlencoded',
-      accept: 'application/json',
+      'content-type': 'application/json',
+      accept: 'application/json, text/plain, */*',
+      'accept-language': 'en-US',
+      'bms-domain-type': 'GLO_EXP',
+      origin: 'https://mfenoc.metfone.com.kh',
+      referer: 'https://mfenoc.metfone.com.kh/',
+      'x-client-id': config.metfoneSsoClientId,
     },
-    body: body.toString(),
+    body: JSON.stringify({
+      ...payload,
+      tenantCode: config.metfoneTenantCode,
+    }),
   });
 
   const text = await res.text().catch(() => '');
-  let data: TokenEndpointResponse = {};
+  let data: VtpTokenResponse = {};
   try {
-    data = JSON.parse(text) as TokenEndpointResponse;
+    data = JSON.parse(text) as VtpTokenResponse;
   } catch {
-    data = { error: 'InvalidResponse', error_description: text.slice(0, 200) };
+    data = { message: text.slice(0, 200) };
   }
-  return { ok: res.ok && Boolean(data.access_token), status: res.status, data };
+
+  const accessToken = data.accessToken || data.access_token;
+  const refreshToken = data.refreshToken || data.refresh_token;
+  return {
+    ok: res.ok && Boolean(accessToken),
+    status: res.status,
+    accessToken,
+    refreshToken,
+    errorMessage: data.reason || data.message || data.error || `HTTP ${res.status}`,
+  };
 }
 
 function saveNewAccessToken(
@@ -147,52 +181,39 @@ async function performRenewal(bearerTokenId?: string): Promise<{
 }> {
   const errors: string[] = [];
 
-  // 1. Try refresh_token first (stored encrypted refresh token, or METFONE_REFRESH_TOKEN env var)
+  // 1. Try PUT /vtp-user/api/v1/tokens with stored refreshToken
   const refreshToken = readStoredRefreshToken() || config.metfoneRefreshToken;
   if (refreshToken) {
-    const res = await callKeycloakTokenEndpoint({
-      grant_type: 'refresh_token',
-      refresh_token: refreshToken,
-    });
-    if (res.ok && res.data.access_token) {
-      if (res.data.refresh_token) {
-        saveStoredRefreshToken(res.data.refresh_token);
-      }
+    const res = await callVtpTokensEndpoint('PUT', { refreshToken });
+    if (res.ok && res.accessToken && hasTenantClaim(res.accessToken)) {
+      if (res.refreshToken) saveStoredRefreshToken(res.refreshToken);
       lastRenewedAt = new Date().toISOString();
       lastRenewalGrant = 'refresh_token';
       lastRenewalError = null;
-      const saved = saveNewAccessToken(res.data.access_token, bearerTokenId);
-      console.log(`[sso] Renewed Metfone Bearer token via refresh_token (${saved.id}).`);
+      const saved = saveNewAccessToken(res.accessToken, bearerTokenId);
+      console.log(`[sso] Renewed Metfone Bearer token via refreshToken (${saved.id}).`);
       return saved;
     }
-    errors.push(
-      `refresh_token (${res.status}): ${res.data.error_description || res.data.error || 'failed'}`,
-    );
+    errors.push(`refreshToken (${res.status}): ${res.errorMessage || 'missing tenant claim'}`);
     clearStoredRefreshToken();
   }
 
-  // 2. Fall back to password grant using METFONE_USERNAME + METFONE_PASSWORD
+  // 2. Fall back to POST /vtp-user/api/v1/tokens with username + password + tenantCode
   if (config.metfoneUsername && config.metfonePassword) {
-    const res = await callKeycloakTokenEndpoint({
-      grant_type: 'password',
+    const res = await callVtpTokensEndpoint('POST', {
       username: config.metfoneUsername,
       password: config.metfonePassword,
     });
-
-    if (res.ok && res.data.access_token) {
-      if (res.data.refresh_token) {
-        saveStoredRefreshToken(res.data.refresh_token);
-      }
+    if (res.ok && res.accessToken && hasTenantClaim(res.accessToken)) {
+      if (res.refreshToken) saveStoredRefreshToken(res.refreshToken);
       lastRenewedAt = new Date().toISOString();
       lastRenewalGrant = 'password';
       lastRenewalError = null;
-      const saved = saveNewAccessToken(res.data.access_token, bearerTokenId);
-      console.log(`[sso] Renewed Metfone Bearer token via password grant (${saved.id}).`);
+      const saved = saveNewAccessToken(res.accessToken, bearerTokenId);
+      console.log(`[sso] Renewed Metfone Bearer token via NOC login (${saved.id}).`);
       return saved;
     }
-    errors.push(
-      `password (${res.status}): ${res.data.error_description || res.data.error || 'failed'}`,
-    );
+    errors.push(`login (${res.status}): ${res.errorMessage || 'missing tenant claim'}`);
   }
 
   const message =
@@ -214,8 +235,9 @@ function isTokenExpiringSoon(bearerTokenId?: string): boolean {
 }
 
 /**
- * Returns a valid Bearer token, automatically renewing it via Metfone Keycloak SSO
- * if it is missing, expired, expiring within 10 minutes, or `forceRefresh` is true.
+ * Returns a valid Bearer token (with cth-tenant-code claim), automatically renewing via
+ * Metfone Express /vtp-user/api/v1/tokens if missing, expired, missing tenant claim,
+ * expiring within 10 minutes, or `forceRefresh` is true.
  */
 export async function ensureActiveBearerToken(
   bearerTokenId?: string,
@@ -223,7 +245,11 @@ export async function ensureActiveBearerToken(
 ): Promise<{ id: string; name: string; upstreamUrl: string; token: string }> {
   if (!opts.forceRefresh) {
     const existing = tokenStore.resolveSecret(bearerTokenId);
-    if (existing && (!isSsoAutoRenewConfigured() || !isTokenExpiringSoon(existing.id))) {
+    if (
+      existing &&
+      hasTenantClaim(existing.token) &&
+      (!isSsoAutoRenewConfigured() || !isTokenExpiringSoon(existing.id))
+    ) {
       return existing;
     }
   }
