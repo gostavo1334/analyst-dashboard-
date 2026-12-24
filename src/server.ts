@@ -12,6 +12,7 @@ import { requireSupabaseAuth, resolveSupabaseUser } from './middleware/supabaseA
 import { snapshotStore } from './store/snapshotStore.js';
 import { tokenStore } from './store/tokenStore.js';
 import { getSchedulerStatus, startExportScheduler } from './services/scheduler.js';
+import { getSsoStatus } from './services/metfoneSso.js';
 import { getTodayDate } from './utils/date.js';
 
 const app = express();
@@ -35,6 +36,7 @@ app.get('/health', (_req, res) => {
     snapshots: st.storedFiles.map((f) => f.file),
     excelFiles: st.excelFiles,
     scheduler: getSchedulerStatus(),
+    ssoAutoRenew: getSsoStatus(),
   });
 });
 
@@ -122,6 +124,10 @@ app.listen(config.port, '0.0.0.0', () => {
   }
   if (config.usingDefaultEncKey) {
     console.warn('[security] Using derived dev TOKEN_ENCRYPTION_KEY. Set 64-hex TOKEN_ENCRYPTION_KEY in env for production.');
+  }
+  const sso = getSsoStatus();
+  if (sso.configured) {
+    console.log(`[sso] Metfone Express automatic Bearer token renewal enabled (mode: ${sso.mode}).`);
   }
   startExportScheduler();
 });

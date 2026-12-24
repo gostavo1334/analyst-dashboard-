@@ -29,6 +29,15 @@ export const config = {
   encryptionKey: resolveEncryptionKey(),
   upstreamExportUrl: process.env.UPSTREAM_EXPORT_URL || 'https://gw-express.metfone.com.kh',
   initialBearerToken: (process.env.INITIAL_BEARER_TOKEN || '').trim(),
+  metfoneSsoUrl: (
+    process.env.METFONE_SSO_URL ||
+    'https://sso1-express.metfone.com.kh/realms/tms/protocol/openid-connect/token'
+  ).trim(),
+  metfoneSsoClientId: (process.env.METFONE_SSO_CLIENT_ID || 'TMS_ANDROID').trim(),
+  metfoneSsoClientSecret: (process.env.METFONE_SSO_CLIENT_SECRET || '').trim(),
+  metfoneUsername: (process.env.METFONE_USERNAME || '').trim(),
+  metfonePassword: process.env.METFONE_PASSWORD || '',
+  metfoneRefreshToken: (process.env.METFONE_REFRESH_TOKEN || '').trim(),
   syncIntervalMinutes: Math.max(1, Number(process.env.SYNC_INTERVAL_MINUTES || 30)),
   syncOnStartup: process.env.SYNC_ON_STARTUP !== 'false',
   supabaseUrl: (process.env.SUPABASE_URL || '').trim(),

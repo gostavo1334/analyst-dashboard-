@@ -1,6 +1,6 @@
-import { tokenStore } from '../store/tokenStore.js';
 import { snapshotStore } from '../store/snapshotStore.js';
 import { getTodayDate } from '../utils/date.js';
+import { ensureActiveBearerToken, isSsoAutoRenewConfigured } from './metfoneSso.js';
 import {
   streamParseNewCustomersXlsx,
   streamParsePickupRevenueXlsx,
@@ -43,12 +43,7 @@ export async function syncTodayFromUpstream(opts: {
   overrideUrl?: string;
   targetDate?: string;
 } = {}): Promise<SyncResult> {
-  const secret = tokenStore.resolveSecret(opts.bearerTokenId);
-  if (!secret) {
-    throw new Error(
-      'No active (unexpired) Bearer token found. Store or rotate one via /api/admin/bearer-tokens.',
-    );
-  }
+  let secret = await ensureActiveBearerToken(opts.bearerTokenId);
 
   const baseUrl = (opts.overrideUrl || secret.upstreamUrl || DEFAULT_METFONE_GW).replace(/\/+$/, '');
   const today = opts.targetDate || getTodayDate();
@@ -61,13 +56,26 @@ export async function syncTodayFromUpstream(opts: {
   const deliveryRevenueUrl = `${baseUrl}/tms-report/api/v1/revenue/delivery-revenue/export-detail?from_date=${fromYyyymmdd}&to_date=${toYyyymmdd}&type=DELIVERY_REVENUE`;
   const newCustomersUrl = `${baseUrl}/tms-report/api/v1/new-customers/export?month=${yyyymm}`;
 
-  const headers = buildMetfoneHeaders(secret.token);
+  const fetchAllReports = async (bearerToken: string) => {
+    const headers = buildMetfoneHeaders(bearerToken);
+    return Promise.all([
+      fetch(pickupRevenueUrl, { method: 'GET', headers }),
+      fetch(deliveryRevenueUrl, { method: 'GET', headers }),
+      fetch(newCustomersUrl, { method: 'GET', headers }),
+    ]);
+  };
 
-  const [revRes, delivRes, newCustRes] = await Promise.all([
-    fetch(pickupRevenueUrl, { method: 'GET', headers }),
-    fetch(deliveryRevenueUrl, { method: 'GET', headers }),
-    fetch(newCustomersUrl, { method: 'GET', headers }),
-  ]);
+  let [revRes, delivRes, newCustRes] = await fetchAllReports(secret.token);
+
+  // If Metfone returns 401 and SSO auto-renewal is configured, renew once and retry seamlessly
+  if (
+    (revRes.status === 401 || delivRes.status === 401 || newCustRes.status === 401) &&
+    isSsoAutoRenewConfigured()
+  ) {
+    console.warn('[sync] Received 401 from Metfone Express — renewing Bearer token via SSO and retrying...');
+    secret = await ensureActiveBearerToken(opts.bearerTokenId, { forceRefresh: true });
+    [revRes, delivRes, newCustRes] = await fetchAllReports(secret.token);
+  }
 
   if (!revRes.ok) {
     const text = await revRes.text().catch(() => '');
