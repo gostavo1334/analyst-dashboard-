@@ -16,6 +16,7 @@ import { getSsoStatus } from './services/metfoneSso.js';
 import { getTodayDate } from './utils/date.js';
 
 const app = express();
+app.set('trust proxy', 1);
 
 app.use(
   helmet({
