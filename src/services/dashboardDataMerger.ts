@@ -745,12 +745,19 @@ export async function getMergedDashboardData(): Promise<MergedCache> {
   // Rule 4: Partial intraday cutoff if last order on latest day is before 22:00
   const isPartial = addedDays.length > 0 && latestNewHhmm < '22:00';
   const tdC: Array<[number, number, number, number]> = [];
+  let cutoffOrdFracByDay = new Map<number, number>();
+  let cutoffRevFracByDay = new Map<number, number>();
+  let defaultOrdFrac = 1;
+  let defaultRevFrac = 1;
+
   if (isPartial) {
     const cutAgg = new Map<string, { dIdx: number; oIdx: number; orders: number; revExVat: number }>();
+    const cutDaySet = new Set<number>();
     for (const r of allMonthRows) {
       if (r.date >= latestNewDate || r.hhmm > latestNewHhmm) continue;
       const dIdx = dateToIdx.get(r.date);
       if (dIdx === undefined) continue;
+      cutDaySet.add(dIdx);
       const k = `${dIdx}|${r.outletIdx}`;
       let e = cutAgg.get(k);
       if (!e) {
@@ -762,6 +769,52 @@ export async function getMergedDashboardData(): Promise<MergedCache> {
     }
     for (const e of cutAgg.values()) {
       tdC.push([e.dIdx, e.oIdx, e.orders, round2(e.revExVat)]);
+    }
+
+    // Also populate intraday-scaled prior-month rows in tdC (e.g. same date last month)
+    // because allMonthRows only covers the current month's Excel export.
+    const latestDayIdx = dateToIdx.get(latestNewDate) ?? days.length - 1;
+    const [cutH, cutM] = latestNewHhmm.split(':').map(Number);
+    const cutHourFloat = (Number.isFinite(cutH) ? cutH : 0) + (Number.isFinite(cutM) ? cutM : 0) / 60;
+
+    const hrDayTotals = new Map<number, { totO: number; cutO: number; totR: number; cutR: number }>();
+    let allTotO = 0;
+    let allCutO = 0;
+    let allTotR = 0;
+    let allCutR = 0;
+    for (const [dIdx, hr, _bc, ord, rev] of tdHr) {
+      if (dIdx >= latestDayIdx) continue;
+      const w = Math.max(0, Math.min(1, cutHourFloat - hr));
+      let st = hrDayTotals.get(dIdx);
+      if (!st) {
+        st = { totO: 0, cutO: 0, totR: 0, cutR: 0 };
+        hrDayTotals.set(dIdx, st);
+      }
+      st.totO += ord;
+      st.cutO += ord * w;
+      st.totR += rev;
+      st.cutR += rev * w;
+      allTotO += ord;
+      allCutO += ord * w;
+      allTotR += rev;
+      allCutR += rev * w;
+    }
+    defaultOrdFrac = allTotO > 0 ? allCutO / allTotO : 1;
+    defaultRevFrac = allTotR > 0 ? allCutR / allTotR : 1;
+    for (const [dIdx, st] of hrDayTotals.entries()) {
+      if (st.totO > 0) cutoffOrdFracByDay.set(dIdx, st.cutO / st.totO);
+      if (st.totR > 0) cutoffRevFracByDay.set(dIdx, st.cutR / st.totR);
+    }
+
+    for (const [dIdx, oIdx, ord, rev] of tdX) {
+      if (dIdx >= latestDayIdx || cutDaySet.has(dIdx)) continue;
+      const oFrac = cutoffOrdFracByDay.get(dIdx) ?? defaultOrdFrac;
+      const rFrac = cutoffRevFracByDay.get(dIdx) ?? defaultRevFrac;
+      const scaledO = Math.round(ord * oFrac);
+      const scaledR = round2(rev * rFrac);
+      if (scaledO > 0 || scaledR > 0) {
+        tdC.push([dIdx, oIdx, scaledO, scaledR]);
+      }
     }
   }
 
@@ -822,6 +875,18 @@ export async function getMergedDashboardData(): Promise<MergedCache> {
     }
     for (const e of agCutAgg.values()) {
       agC.push([e.dIdx, e.agIdx, e.n, e.vtt]);
+    }
+    if (isPartial) {
+      const agCutDaySet = new Set<number>();
+      for (const e of agCutAgg.values()) agCutDaySet.add(e.dIdx);
+      const latestDayIdx = dateToIdx.get(latestNewDate) ?? days.length - 1;
+      for (const [dIdx, agIdx, n, vtt] of agX) {
+        if (dIdx >= latestDayIdx || agCutDaySet.has(dIdx)) continue;
+        const oFrac = cutoffOrdFracByDay.get(dIdx) ?? defaultOrdFrac;
+        const sn = Math.round(n * oFrac);
+        const sv = Math.round(vtt * oFrac);
+        if (sn > 0) agC.push([dIdx, agIdx, sn, sv]);
+      }
     }
   }
 
